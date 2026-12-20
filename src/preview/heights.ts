@@ -9,21 +9,29 @@
 // GC reclaims, and 600 keystrokes of that churn were the bulk of the P13 1.45 GB peak.
 import { B_ID, B_KIND, B_LINES, B_START, BLOCK_STRIDE, BlockKind, type Line } from '../shared/types';
 
-const MIN_HEIGHT = 28;
 /** Spare-capacity growth factor and floor for the persistent arrays. */
 const GROWTH = 1.5, MIN_CAPACITY = 16;
 
-/** Estimated wrapper height (px) for a pending block, by kind and line count. */
-export function estimateHeight(kind: number, lines: number): number {
+/** The reading typography the estimates are calibrated to (CONTRACT §12.3): `em` = the preview body's computed
+ *  font size, `line` = its computed line height, both in px. */
+export interface TypeMetrics { em: number; line: number }
+/** 16 px × 1.75 — the token defaults, for which the estimates below are today's constants exactly. */
+export const DEFAULT_METRICS: TypeMetrics = Object.freeze({ em: 16, line: 28 });
+
+/** Estimated wrapper height (px) for a pending block, by kind and line count. Prose-like blocks follow the line
+ *  height; headings, rules and code have line heights of their own in preview.css (1.35 / em margins / 1.6), so they
+ *  scale with the font size only; table rows carry cell padding and follow the line height. */
+export function estimateHeight(kind: number, lines: number, m: TypeMetrics = DEFAULT_METRICS): number {
+  const s = m.em / 16;
   let h: number;
   switch (kind) {
-    case BlockKind.Heading: h = 48; break;
-    case BlockKind.Hr: h = 32; break;
-    case BlockKind.Code: h = 24 + 23 * lines; break;
-    case BlockKind.Table: h = 36 * lines; break;
-    default: h = 28 * lines;
+    case BlockKind.Heading: h = 48 * s; break;
+    case BlockKind.Hr: h = 32 * s; break;
+    case BlockKind.Code: h = (24 + 23 * lines) * s; break;
+    case BlockKind.Table: h = 36 * lines * (m.line / 28); break;
+    default: h = m.line * lines;
   }
-  return h < MIN_HEIGHT ? MIN_HEIGHT : h;
+  return h < m.line ? m.line : h;
 }
 
 export class HeightModel {

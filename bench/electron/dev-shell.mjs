@@ -139,6 +139,7 @@ try {
     'edit.heading1', 'edit.heading2', 'edit.heading3', 'edit.heading4', 'edit.heading5', 'edit.heading6',
     'edit.paragraph', 'edit.toggleTask', 'view.mode.edit', 'view.mode.split', 'view.mode.preview',
     'view.cycleMode', 'view.toggleToc', 'view.toggleTheme', 'view.palette', 'view.mountAll',
+    'view.settings', 'view.fontLarger', 'view.fontSmaller', 'view.fontReset',
   ];
   const menuIds = flat.map((i) => i.id).filter(Boolean);
   check('every CommandId has a menu item', EXPECTED.every((id) => menuIds.includes(id)),

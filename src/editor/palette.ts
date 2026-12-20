@@ -1,15 +1,41 @@
 // src/editor/palette.ts — command palette overlay (SPEC §7). Reads registry.list() on every open,
 // fuzzy (subsequence) matches over title + id, keyboard navigation, restores focus on close.
+// The keyboard stays in the search field while the palette is open (CONTRACT §12.7, fix round 4e): Tab / Shift-Tab, ⌥ or
+// not, do nothing there, and a press inside the box anywhere but the field (an item, the list, the padding) is prevented,
+// so it never takes the focus — a click on an item still runs it, hover still moves the selection, the wheel and the
+// list's scrollbar still scroll it. Before, Tab went to the list (a keyboard-focusable scroller) and then to <body>, and
+// a click on an item or the list dropped the focus to <body>; the app's keys then acted behind the open palette. A press
+// on the backdrop closes it as Escape does, with any mouse button (src/editor/overlayPress.ts).
 import type { Command, CreatePalette, PaletteApi } from '../shared/types';
 import { formatShortcut } from '../shared/keys';
 import { T } from '../shared/i18n';
+import { installBackdropPress } from './overlayPress';
 
-/** PaletteApi (shared/types) is frozen, so disposal is reached through this side table. */
-const extras = new WeakMap<PaletteApi, { dispose(): void }>();
+/** App's say on the close (setPaletteFocusFallback): `prev` is the element focused before open, which could not take the
+ *  focus back; `editorCommand`: an editor-scope command chosen in the palette runs right after this returns. */
+export type PaletteFocusFallback = (prev: Element, editorCommand: boolean) => void;
+
+interface PaletteExtras {
+  setFocusFallback(fn: PaletteFocusFallback | null): void;
+  dispose(): void;
+}
+/** PaletteApi and CreatePalette (shared/types) are frozen, so disposal and App's hook go through this side table. */
+const extras = new WeakMap<PaletteApi, PaletteExtras>();
 
 /** Removes the palette element and every listener it installed (no-op for an unknown palette). */
 export function disposePalette(palette: PaletteApi): void {
   extras.get(palette)?.dispose();
+}
+
+/**
+ * Where the keyboard goes when the palette closes and the element focused before it opened cannot take it back: it left
+ * the document, or it is still there but no longer focusable (the block of a preview-edit session, which ends as the
+ * palette takes the focus). App decides (CONTRACT §12.6), the same way for 设置; `fn` replaces the palette's own fallback,
+ * focusing `.cm-editor .cm-content`, which null restores. As setToolbarEditorRouter for the toolbar: no-op for an
+ * unknown palette.
+ */
+export function setPaletteFocusFallback(palette: PaletteApi, fn: PaletteFocusFallback | null): void {
+  extras.get(palette)?.setFocusFallback(fn);
 }
 
 const PLACEHOLDER = '输入命令名称…';
@@ -68,6 +94,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
   let items: Command[] = [];
   let active = 0;
   let prevFocus: HTMLElement | null = null;
+  let focusFallback: PaletteFocusFallback | null = null;
 
   const render = (): void => {
     list.replaceChildren();
@@ -112,30 +139,52 @@ export const createPalette: CreatePalette = (parent, registry) => {
     render();
   };
 
-  const close = (): void => {
+  /** `editorCommand`: an editor-scope command runs next (runActive). */
+  const close = (editorCommand = false): void => {
     if (root.hidden) return;
     root.hidden = true;
-    restoreFocus();
+    backdropPress.reset();
+    restoreFocus(editorCommand);
   };
 
-  /**
-   * A focus target is usable only if it is still in the document and is not the body/root: clicking the
-   * preview leaves document.activeElement === body, and focusing the body again would silently kill
-   * every editor-scope shortcut until the user clicks the editor. Such a target falls back to the editor.
-   */
-  const focusable = (el: HTMLElement | null): boolean =>
-    !!el && el.isConnected && el !== doc.body && el !== doc.documentElement && typeof el.focus === 'function';
+  const editorContent = (): HTMLElement | null => doc.querySelector<HTMLElement>('.cm-editor .cm-content');
 
-  const restoreFocus = (): void => {
-    const target = focusable(prevFocus) ? prevFocus : (doc.querySelector('.cm-editor .cm-content') as HTMLElement | null);
+  /**
+   * Where the keyboard goes on close — only when the palette had it (or it fell to <body>; since fix round 4e a press
+   * inside the box no longer drops it there): anything that took it meanwhile keeps it. The element focused before open
+   * gets it back while it is still in the document. When that was <body> (the reader had clicked the preview, which
+   * takes no focus), the focus stays on <body>: Space and PageDown go on paging the preview, and editor-scope
+   * shortcuts still reach the editor (src/app/shortcuts.ts routes them from <body>); sending it to the editor instead
+   * typed the next Space at the editor's old caret and jumped both panes there. When that element cannot take it back
+   * — it left the document, or it is still there but no longer focusable: a preview-edit session ends when the palette
+   * takes the focus, and its block stays in place without its contenteditable — App's fallback decides
+   * (setPaletteFocusFallback: <body> for such a block, unless an editor command runs next: then the editor takes the
+   * focus, CodeMirror's caret first put into that block when the palette's opening ended its session); without one, the
+   * editor's content.
+   * As before, an editor command (加粗, 标题 …) chosen from <body> focuses the editor: the reader means to go on editing.
+   */
+  const restoreFocus = (editorCommand: boolean): void => {
+    const prev = prevFocus;
     prevFocus = null;
-    target?.focus();
+    const active = doc.activeElement as HTMLElement | null;
+    if (active && active !== doc.body && !root.contains(active)) return;
+    const fromBody = !prev || prev === doc.body || prev === doc.documentElement;
+    if (prev && !fromBody) {
+      if (prev.isConnected) prev.focus();
+      if (doc.activeElement !== prev) {
+        if (focusFallback) focusFallback(prev, editorCommand);
+        else editorContent()?.focus();
+      }
+    } else if (editorCommand) editorContent()?.focus();
+    // Whatever did not take it (<body> before open, a hidden editor in 预览): the hidden palette never keeps it.
+    const still = doc.activeElement as HTMLElement | null;
+    if (still && root.contains(still)) still.blur();
   };
 
   const runActive = (): void => {
     const cmd = items[active];
     if (!cmd || cmd.enabled?.() === false) return;
-    close();
+    close(cmd.scope === 'editor');
     registry.run(cmd.id);
   };
 
@@ -143,6 +192,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
     if (!root.hidden) return;
     prevFocus = doc.activeElement as HTMLElement | null;
     input.value = '';
+    backdropPress.reset();
     root.hidden = false;
     filter();
     input.focus();
@@ -155,6 +205,11 @@ export const createPalette: CreatePalette = (parent, registry) => {
       case 'ArrowUp': setActive(active - 1); break;
       case 'Enter': runActive(); break;
       case 'Escape': close(); break;
+      // Tab / Shift-Tab stay in the field (header), ⌥Tab too (Chromium on macOS moves the focus on it); an IME
+      // composing text keeps its own keys, and with ⌘ or ⌃ the browser moves no focus.
+      case 'Tab':
+        if (e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229) return;
+        break;
       default: return;
     }
     e.preventDefault();
@@ -176,28 +231,35 @@ export const createPalette: CreatePalette = (parent, registry) => {
     const i = indexOfItem(e.target);
     if (i >= 0 && i !== active) setActive(i, false);
   };
-  // Click on the backdrop (outside the box) closes.
-  const onBackdrop = (e: MouseEvent): void => {
-    if (e.target === root) {
-      e.preventDefault();
-      close();
-    }
+  // A press inside the box takes the focus only in the field (header). Its contextmenu too: on macOS the default action
+  // of a right press selects the word under the pointer, which takes the keyboard out of the field.
+  const onBoxPress = (e: MouseEvent): void => {
+    if (e.target !== input) e.preventDefault();
   };
+  // A press on the backdrop (outside the box) closes, as Escape does.
+  const backdropPress = installBackdropPress(root, () => close());
   list.addEventListener('click', onClick);
   list.addEventListener('mousemove', onHover);
   list.addEventListener('mouseover', onHover);
-  root.addEventListener('mousedown', onBackdrop);
+  box.addEventListener('mousedown', onBoxPress);
+  box.addEventListener('contextmenu', onBoxPress);
 
-  const api: PaletteApi = { open, close, isOpen: () => !root.hidden };
+  const api: PaletteApi = { open, close: () => close(), isOpen: () => !root.hidden };
   extras.set(api, {
+    setFocusFallback(fn) {
+      focusFallback = fn;
+    },
     dispose() {
       list.removeEventListener('click', onClick);
       list.removeEventListener('mousemove', onHover);
       list.removeEventListener('mouseover', onHover);
-      root.removeEventListener('mousedown', onBackdrop);
+      box.removeEventListener('mousedown', onBoxPress);
+      box.removeEventListener('contextmenu', onBoxPress);
+      backdropPress.dispose();
       root.remove();
       items = [];
       prevFocus = null;
+      focusFallback = null;
     },
   });
   return api;

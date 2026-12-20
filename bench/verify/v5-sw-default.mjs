@@ -141,7 +141,7 @@ CASES.marking = async () => {
   try {
     const title = await page.evaluate(() => { const b = document.querySelector('[data-cmd="view.togglePreviewEdit"]'); return { title: b.title, aria: b.getAttribute('aria-label') }; });
     console.log(`  toolbar: ${JSON.stringify(title)}`);
-    check('marking: toolbar title has 实验性', /实验性/.test(title.title), JSON.stringify(title));
+    check('marking: toolbar label has 实验性', /实验性/.test(title.title || title.aria || ''), JSON.stringify(title));
     await page.click('.cm-content');
     await page.keyboard.press('Meta+Shift+KeyP');
     await sleep(300);

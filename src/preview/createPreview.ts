@@ -21,10 +21,11 @@ import {
 // its own, loaded the first time the preview is told to become editable (inlineEditLoader.ts).
 import type { InlineEditApi, InlineEditHost } from './inlineEdit';
 import { INLINE_EDIT_OFF, inlineEditLoaded, loadInlineEdit } from './inlineEditLoader';
-import { HeightModel, estimateHeight } from './heights';
+import { DEFAULT_METRICS, HeightModel, estimateHeight, type TypeMetrics } from './heights';
 import { attachInteractions, taskLineIn, type TaskAnswer, type TaskStamp } from './interactions';
 import { pickFocusElement } from './focusLine';
 import { createMountQueue, type QueuedItem } from './mountQueue';
+import { registerPreviewRelayout } from './relayout';
 import { sanitizeToFragment } from './sanitize';
 
 const WINDOW_ABOVE = 1.5, WINDOW_BELOW = 2.5;   // screens, relative to the scroller height
@@ -62,6 +63,9 @@ export const PLAIN_NOTE_TEXT = '此段落过长，已按纯文本显示';
  *  measured (ResizeObserver), for at most this long / this many passes (SPEC §5.3, lead decision 6). */
 const ANCHOR_MS = 600, ANCHOR_PASSES = 5, ANCHOR_PX = 1;
 const USER_SCROLL_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
+/** Line height assumed when the engine reports 'normal' (jsdom always does) or something unreadable: the token
+ *  default `--mdr-content-line-height` (tokens.css), so a test environment gets today's estimates. */
+const DEFAULT_LINE_RATIO = 1.75;
 
 const requestIdle: (fn: () => void) => number =
   typeof requestIdleCallback === 'function'
@@ -91,11 +95,12 @@ export function splitPlain(text: string, max = PLAIN_PIECE_CHARS): string[] {
   return out;
 }
 
-/** Rough intrinsic height of a plain piece: its line count, or its wrapped length for long lines. */
-function pieceEstimate(text: string, code: boolean): number {
+/** Rough intrinsic height of a plain piece: its line count, or its wrapped length for long lines. Calibrated like
+ *  estimateHeight: code lines are 23 px and 84 characters wide at 16 px, prose lines `m.line` px and 60 characters. */
+function pieceEstimate(text: string, code: boolean, m: TypeMetrics): number {
   let lines = 1;
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines++;
-  const perLine = code ? 84 : 60, lh = code ? 23 : 28;
+  const perLine = (code ? 84 : 60) * 16 / m.em, lh = code ? 23 * m.em / 16 : m.line;
   return Math.max(lines, Math.ceil(text.length / perLine)) * lh;
 }
 
@@ -151,6 +156,13 @@ export const createPreview: CreatePreview = (opts) => {
   opts.parent.appendChild(el);
 
   const model = new HeightModel();
+  /** The reading typography every estimate is made for (CONTRACT §12.3): read here — the element is attached and
+   *  typography.ts wrote the persisted size before the layout was built — and again by every relayout. */
+  let metrics = readMetrics();
+  /** Estimates are snapped to the layout's 1/64 px grid: Chromium floors a length to it, so an off-grid --chunk-h
+   *  (a table row is 36·line/28 px) lays out up to 1/64 px short — over a hundred dormant chunks the model and the
+   *  layout drifted 1.5 px apart (large.md at line height 2). Sums of grid values are exact. */
+  const est = (kind: number, lines: number): number => Math.round(estimateHeight(kind, lines, metrics) * 64) / 64;
   const els = new Map<number, HTMLElement>();          // wrappers currently in the DOM
   const indexById = new Map<number, number>();         // every block of the current structure
   const measured = new Map<number, number>();          // last ResizeObserver height, pinned on eviction
@@ -309,15 +321,147 @@ export const createPreview: CreatePreview = (opts) => {
     startsDirty = true;
   }
 
-  /** Builds the wrappers of chunk `k` (it must be within the materialization margin). */
+  /**
+   * Builds the wrappers of chunk `k` (it must be within the materialization margin). CONTRACT §12.3 (a), the
+   * remembered-size invariant: content-visibility:auto implies contain-intrinsic-size:auto, so a live chunk that is
+   * skipped shows the last size the browser recorded for its element, not --chunk-h. Chromium records it at every
+   * rendering update, a dormant element's too, so a reused element can be stale only when it is built after a
+   * --chunk-h write and before the next rendering update; the paths that do that drifted 4 600–9 300 px (fix round 4j:
+   * 编辑 → ⌘= → 预览 elsewhere, a jump and ⌘= in one task, a paste at the top while hidden). The wrappers therefore
+   * go into a FRESH element, which has no remembered size, put in the dormant one's place by swapChunk — except when
+   * the selection needs the dormant element (keepElement: an end of it is in the element, or between two chunks past
+   * the next one). Then they go into the dormant element exactly as on 0.2.1, and the selection is never written
+   * (rounds 4h and 4i put an end back; the write changed how Chromium extends the selection and continues a drag).
+   * Such an element keeps the remembered size every chunk has on 0.2.1.
+   */
   function materialize(k: number): void {
     const c = chunks[k];
     if (c.live) return;
     const from = chunkStarts()[k];
-    c.el.appendChild(createRange(from, from + c.n));
-    c.el.classList.remove('is-dormant');
+    if (keepElement(c.el)) {
+      c.el.appendChild(createRange(from, from + c.n));   // 0.2.1's build: the element, and so the selection, stay
+      c.el.classList.remove('is-dormant');
+    } else {
+      const fresh = document.createElement('div');
+      fresh.className = 'md-chunk';
+      fresh.dataset.n = String(c.n);
+      fresh.style.setProperty('--chunk-h', c.el.style.getPropertyValue('--chunk-h'));
+      fresh.appendChild(createRange(from, from + c.n));
+      swapChunk(c, fresh);
+    }
     c.live = true;
     scheduleFocus();   // the focused block may have just got its wrapper back
+  }
+
+  /**
+   * Moves a live chunk's children into a fresh element (the move insertChunkRange's live tail makes), dropping only
+   * its last remembered size: every wrapper, mounted block, `els` / `mounted` entry and ResizeObserver observation
+   * stays. See `afterStructureChange` for when (never for a chunk holding the focus, nor for one whose element the
+   * selection needs: keepElement; moving the children would take an end inside them out of the chunk).
+   */
+  function rehome(c: Chunk): void {
+    const fresh = c.el.cloneNode(false) as HTMLElement;
+    fresh.append(...c.el.childNodes);
+    swapChunk(c, fresh);
+  }
+
+  /**
+   * Puts `fresh` in the place of chunk `c`'s element: `old.before(fresh)`, then `old.remove()` — never `replaceWith`,
+   * which removes `old` first. A selection end between two chunks, at (article, i), follows two rules here, and with
+   * `old` at index j neither moves it unless i > j + 1:
+   *  - the DOM's range rules, which getSelection() reports: inserting `fresh` at j moves an end at i > j to i + 1, and
+   *    removing `old`, now at j + 1, moves it back to i;
+   *  - Chromium's own copy of the selection, which is painted, extended by Shift+click and Shift+arrows, and read by
+   *    toString() and ⌘C (fix round 4k, Chromium 151 and Electron 44 / Chrome 152): an end at (article, i) moves back
+   *    one when an earlier child is removed and never forward when one is inserted. Removing `old` (at j + 1) moves
+   *    it only when i > j + 1, while getSelection() still reports i and no selectionchange fires.
+   * So an end right after the chunk, at (article, j + 1), stays right after `fresh` (replaceWith would put it at
+   * (article, j), before the chunk's blocks), and one at (article, j) or before stays where it is. keepElement keeps
+   * the element of a chunk before an end further on, and of one with an end inside (it would leave the chunk).
+   */
+  function swapChunk(c: Chunk, fresh: HTMLElement): void {
+    c.el.before(fresh);
+    c.el.remove();
+    c.el = fresh;
+  }
+
+  /**
+   * Does the document's selection need chunk element `chunkEl` to stay (built or left in place, as on 0.2.1)? Yes
+   * when an end of it — the anchor or the focus — is inside the element, or between two chunks past the next one: at
+   * (article, i) with i > j + 1, j being the element's index among the article's children (swapChunk). An end inside
+   * would leave the chunk (a dormant element holds one only at (it, 0), where the eviction that emptied it put it),
+   * and Chromium's copy of an end further on would move back one chunk. An end right after the element, at
+   * (article, j + 1), or before it needs nothing: swapChunk leaves it in place. Article-level ends are rare: one
+   * appears when a whole chunk holding an end is removed (⌘Z of a paste in 预览). Reads only the anchor and focus
+   * (node, offset) and, for an end in the article, the element's earlier siblings: no layout. Never `direction`,
+   * `isCollapsed`, `type` or `rangeCount` (the first two lay the page out), and the selection is never written.
+   */
+  function keepElement(chunkEl: HTMLElement): boolean {
+    const sel = document.getSelection();
+    return !!sel
+      && (needs(chunkEl, sel.anchorNode, sel.anchorOffset) || needs(chunkEl, sel.focusNode, sel.focusOffset));
+  }
+
+  /** The end (node, offset) is inside `chunkEl`, or in its parent at an offset greater than its index + 1. */
+  function needs(chunkEl: HTMLElement, node: Node | null, offset: number): boolean {
+    if (!node) return false;
+    if (node !== chunkEl.parentNode) return chunkEl.contains(node);
+    let j = 0;   // chunkEl's index, counted only up to offset − 1 (the end is past the next sibling iff j ≤ offset − 2)
+    for (let x = chunkEl.previousSibling; x && j <= offset - 2; x = x.previousSibling) j++;
+    return j <= offset - 2;
+  }
+
+  /** The live chunks a structure update marked dirty, taken before the flush (one array for every update). */
+  const staleLive: Chunk[] = [];
+  /** The chunks rehomeStale re-homed since the pane was hidden. Under display:none the fresh element is never laid out,
+   *  so it has no remembered size: re-homing it again in the same hidden period would drop nothing (in 编辑 every Enter
+   *  near the top re-homed chunk 0, +0.3–1 ms each). A new set when the pane is shown; weak, so a chunk that leaves
+   *  the list meanwhile (a removal, another document) is not kept alive with its element. */
+  let rehomedHidden = new WeakSet<Chunk>();
+
+  /**
+   * CONTRACT §12.3 (b), remembered-size invariant: every chunk's DOM height equals its model sum. A live chunk that
+   * content-visibility skips is displayed at its last remembered size, not at --chunk-h, so an update that changed
+   * its blocks while it was skipped moved the model and not the DOM: everything below it drifted, and a later jump
+   * landed 6720 px off (measured on 0.2.1). Re-homing it — after the flush, so --chunk-h is current — drops that size
+   * and keeps the content. Never dematerialized instead: in 编辑 mode that would blank the rendered preview at the
+   * reading position. Left in place: the edit session's chunk and the emptied wrapper's (neither may move), a chunk
+   * holding the focus (holdsCaret: a move would take it away) or one whose element the selection needs (keepElement:
+   * an end inside it, or between two chunks past the next one; an end right after it stays after the fresh element),
+   * and while the pane is visible every chunk that can be on screen — the window widened by the update's shift, since
+   * its indices are the old ones (no layout read: re-homing the chunk on screen costs a 39 ms frame, and a rendered
+   * chunk has no stale size). Nothing is laid out in a hidden pane, so there every other chunk is re-homed — once per
+   * hidden period (rehomedHidden).
+   */
+  function rehomeStale(shift: number): void {
+    let lo = 0, hi = -1;
+    if (visible) {
+      const from = Math.max(0, winFirst - shift), to = Math.min(model.count - 1, winLast + shift);
+      if (from <= to) { lo = chunkAt(from); hi = chunkAt(to); }
+    }
+    const editIdx = editId >= 0 ? indexById.get(editId) : undefined;
+    const editChunk = editIdx === undefined ? null : chunks[chunkAt(editIdx)];
+    for (const c of staleLive) {
+      if (!visible && rehomedHidden.has(c)) continue;
+      if (c === editChunk || (ghost !== null && ghost.parentElement === c.el) || chunkIn(c, lo, hi) || holdsCaret(c.el) || keepElement(c.el)) continue;
+      rehome(c);
+      if (!visible) rehomedHidden.add(c);
+    }
+    staleLive.length = 0;
+  }
+
+  /** Is `c` one of chunks[lo..hi]? (A handful of chunks: the window spans a few screens.) */
+  function chunkIn(c: Chunk, lo: number, hi: number): boolean {
+    for (let k = lo; k <= hi; k++) if (chunks[k] === c) return true;
+    return false;
+  }
+
+  /** Does `chunkEl` hold the focused element or an end of the selection? Moving or emptying it would take them. */
+  function holdsCaret(chunkEl: HTMLElement): boolean {
+    const active = document.activeElement;
+    if (active && chunkEl.contains(active)) return true;
+    const sel = document.getSelection();
+    return !!sel && ((!!sel.anchorNode && chunkEl.contains(sel.anchorNode)) || (!!sel.focusNode && chunkEl.contains(sel.focusNode)));
   }
 
   /**
@@ -655,7 +799,7 @@ export const createPreview: CreatePreview = (opts) => {
     model.replaceStructure(nb, p, s);
     for (let i = p; i < nNew - s; i++) {
       const id = nb[i * BLOCK_STRIDE + B_ID];
-      model.heights[i] = measured.get(id) ?? estimateHeight(nb[i * BLOCK_STRIDE + B_KIND], nb[i * BLOCK_STRIDE + B_LINES]);
+      model.heights[i] = measured.get(id) ?? est(nb[i * BLOCK_STRIDE + B_KIND], nb[i * BLOCK_STRIDE + B_LINES]);
       indexById.set(id, i);
     }
     if (nNew !== nOld) for (let i = nNew - s; i < nNew; i++) indexById.set(nb[i * BLOCK_STRIDE + B_ID], i);
@@ -663,7 +807,7 @@ export const createPreview: CreatePreview = (opts) => {
     // Chunks for the inserted middle (dormant; syncLiveChunks builds the wrappers that are needed).
     insertChunkRange(p, nNew - s - p);
     if (reset && model.count > 0) { winFirst = 0; winLast = visible ? 0 : -1; winCentre = 0; }
-    afterStructureChange(m.changed, m.version, keepMountAll, true);
+    afterStructureChange(m.changed, m.version, keepMountAll, true, Math.abs(nNew - nOld));
   }
 
   /**
@@ -761,13 +905,13 @@ export const createPreview: CreatePreview = (opts) => {
 
     for (let i = from; i < from + born; i++) {
       const id = model.id(i);
-      model.setHeight(i, measured.get(id) ?? estimateHeight(model.kind(i), model.lineCount(i)));
+      model.setHeight(i, measured.get(id) ?? est(model.kind(i), model.lineCount(i)));
       indexById.set(id, i);
     }
     if (born !== gone) for (let i = from + born; i < nNew; i++) indexById.set(model.id(i), i);
 
     insertChunkRange(from, born);
-    afterStructureChange(m.changed, m.version, keepMountAll, false);
+    afterStructureChange(m.changed, m.version, keepMountAll, false, Math.abs(nNew - nOld));
   }
 
   /** U16 (Checkpoint-D decisions): just before a structure update changes them, every fresh block among `ch` (mounted,
@@ -786,8 +930,9 @@ export const createPreview: CreatePreview = (opts) => {
   }
 
   /** Tail shared by applyStructure / applyStructureDelta: stale marking, chunk heights, wrappers around
-   *  the window, mountAll restart. */
-  function afterStructureChange(ch: Int32Array, version: number, keepMountAll: boolean, full: boolean): void {
+   *  the window, mountAll restart. `shift`: |blocks inserted − blocks removed| by the update (the window's block
+   *  indices are still the old ones). */
+  function afterStructureChange(ch: Int32Array, version: number, keepMountAll: boolean, full: boolean, shift: number): void {
     // Changed blocks: stale until HTML of this version mounts; refresh estimates of pending ones.
     for (let k = 0; k < ch.length; k++) {
       const id = ch[k];
@@ -805,10 +950,10 @@ export const createPreview: CreatePreview = (opts) => {
         if (acceptAll || evictionOff || (i >= winFirst - STALE_EVICT_MARGIN && i <= winLast + STALE_EVICT_MARGIN)) w?.classList.add('is-stale');
         else evict(id, i);
       } else if (!measured.has(id)) {
-        const est = estimateHeight(model.kind(i), model.lineCount(i));
-        if (est !== model.heights[i]) {
-          model.setHeight(i, est);
-          if (w) w.style.setProperty('--est-h', `${est}px`);
+        const h = est(model.kind(i), model.lineCount(i));
+        if (h !== model.heights[i]) {
+          model.setHeight(i, h);
+          if (w) w.style.setProperty('--est-h', `${h}px`);
           markChunkAt(i);
         }
       }
@@ -816,7 +961,10 @@ export const createPreview: CreatePreview = (opts) => {
       cancelGiant(id);
     }
 
+    // The flush forgets which chunks were dirty: the live ones among them are taken first (see rehomeStale).
+    for (const c of dirtyChunks) if (c.live) staleLive.push(c);
     flushChunkHeights();
+    if (staleLive.length > 0) rehomeStale(shift);
     // The DOM must be usable as soon as the structure call returns, so build the wrappers around the window
     // right away (block indices shifted by at most the edit's delta; the rAF updateWindow corrects them).
     // An insertion into an already-live chunk created its wrappers above, so typing needs nothing here.
@@ -1105,7 +1253,7 @@ export const createPreview: CreatePreview = (opts) => {
       }
       if (pieceText.get(node) === pieces[k]) continue;
       node.textContent = pieces[k];
-      node.style.setProperty('--piece-h', `${pieceEstimate(pieces[k], code)}px`);
+      node.style.setProperty('--piece-h', `${pieceEstimate(pieces[k], code, metrics)}px`);
       pieceText.set(node, pieces[k]);
     }
   }
@@ -1496,6 +1644,90 @@ export const createPreview: CreatePreview = (opts) => {
     settleRaf = requestAnimationFrame(() => { settleRaf = 0; reapplyAnchor(false); });
   }
 
+  // ---------------------------------------------------------------- typography relayout (CONTRACT §12.3)
+  // A change of the reading typography moves every block, and CSS alone keeps neither the place (the em-based margins
+  // suppress native scroll anchoring: the reading line moved 1420 px for 16 → 22 px) nor the estimates (calibrated to
+  // the old size, so far jumps land off and the scrollbar lies). App calls requestPreviewRelayout (relayout.ts) just
+  // before it writes the variables.
+  let relayoutRaf = 0;
+  let relayoutPos: { line: Line; fraction: number } | null = null;
+  /** A relayout was asked for while the pane was hidden: setVisible(true) runs it. */
+  let relayoutOnShow = false;
+
+  /** Font size and line height (px) of the preview body as the engine computes them now. */
+  function readMetrics(): TypeMetrics {
+    const cs = getComputedStyle(body);
+    const em = parseFloat(cs.fontSize);
+    if (!(em > 0)) return DEFAULT_METRICS;   // no usable style (a detached element, an engine without one)
+    const v = parseFloat(cs.lineHeight);
+    // Chromium reports px; jsdom reports a unitless line height as the bare number, which is a ratio.
+    const line = !(v > 0) ? em * DEFAULT_LINE_RATIO : cs.lineHeight.endsWith('px') ? v : v * em;
+    return { em, line };
+  }
+
+  /** Captures the reading position from the old layout now — the navigation anchor while it still settles (a step of
+   *  a burst, a jump just made), else the top edge — and relays out in the next frame: a burst costs one pass, the
+   *  style and layout work lands in the frame that pays it anyway, and the anchor is set after the dispatch of the key
+   *  that asked (the preview's keydown dropAnchor would otherwise drop it at once). */
+  function requestRelayout(): void {
+    if (disposed) return;
+    if (!visible) { relayoutOnShow = true; return; }
+    if (relayoutRaf) return;
+    const a = anchor;
+    relayoutPos = model.count === 0 ? null
+      : a && performance.now() <= a.until && a.passes < ANCHOR_PASSES ? { line: a.line, fraction: a.fraction }
+      : model.scrollTopToLine(el.scrollTop);
+    relayoutRaf = requestAnimationFrame(() => {
+      relayoutRaf = 0;
+      const pos = relayoutPos;
+      relayoutPos = null;
+      if (disposed) return;
+      if (!visible) { relayoutOnShow = true; return; }
+      relayoutNow(pos);
+    });
+  }
+
+  /**
+   * Recalibrates the height model to the typography in effect and keeps `pos` on the top edge. Never mounts or lays out
+   * the whole document: only DORMANT chunks are re-estimated — their height is exactly --chunk-h, so model and DOM move
+   * together. Live chunks keep their values: a rendered one is re-measured by the ResizeObserver (which re-applies the
+   * anchor), a skipped one shows its remembered size, which equals the model's old values for its blocks.
+   */
+  function relayoutNow(pos: { line: Line; fraction: number } | null): void {
+    metrics = readMetrics();
+    if (model.count === 0) return;
+    // Live chunks beyond the materialization margin hold content laid out for the old typography that nobody sees:
+    // give them back, so they are re-estimated below and rebuilt (fresh) when the window reaches them. Not the edit
+    // session's chunk or the emptied wrapper's (as in syncLiveChunks), nor one holding the focus or the selection.
+    if (!evictionOff && winLast >= winFirst) {
+      const nk = chunks.length;
+      const keepFrom = Math.max(0, chunkAt(winFirst) - CHUNK_MAT_MARGIN), keepTo = Math.min(nk - 1, chunkAt(winLast) + CHUNK_MAT_MARGIN);
+      const editIdx = editId >= 0 ? indexById.get(editId) : undefined;
+      const editChunk = editIdx === undefined ? -1 : chunkAt(editIdx);
+      for (let k = 0; k < nk; k++) {
+        const c = chunks[k];
+        if ((k >= keepFrom && k <= keepTo) || k === editChunk || !c.live) continue;
+        if ((ghost && ghost.parentElement === c.el) || holdsCaret(c.el)) continue;
+        dematerialize(k);
+      }
+    }
+    const st = chunkStarts();
+    for (let k = 0; k < chunks.length; k++) {
+      const c = chunks[k];
+      if (c.live) continue;
+      for (let i = st[k], to = st[k] + c.n; i < to; i++) {
+        // A structure update forgets the pins of the blocks it replaces before it reads one, so a stale pin would act
+        // only through afterStructureChange's re-estimate gate (`!measured.has`) and evict's --est-h.
+        measured.delete(model.id(i));   // measured for the old typography
+        model.setHeight(i, est(model.kind(i), model.lineCount(i)));
+      }
+      dirtyChunks.add(c);
+    }
+    flushChunkHeights();
+    if (pos) scrollToLine(pos.line, pos.fraction);
+    scheduleWindow();
+  }
+
   const api: PreviewApi & { mountedCount(): number; taskStampOf(w: HTMLElement): TaskStamp | undefined; taskLine(box: HTMLInputElement): TaskAnswer } = {
     el,
     applyStructure,
@@ -1525,8 +1757,12 @@ export const createPreview: CreatePreview = (opts) => {
     },
     setVisible(on) {
       visible = on;
-      if (on) scheduleWindow();
-      else { winFirst = 0; winLast = -1; }
+      if (on) {
+        rehomedHidden = new WeakSet();   // the shown pane lays its chunks out: the next hidden period starts afresh
+        // Typography changed while hidden: recalibrate now, before App positions the pane from the model.
+        if (relayoutOnShow) { relayoutOnShow = false; relayoutNow(null); }
+        scheduleWindow();
+      } else { winFirst = 0; winLast = -1; }
     },
     mountAll,
     blockOfElement,
@@ -1545,6 +1781,7 @@ export const createPreview: CreatePreview = (opts) => {
     dispose() {
       inline.dispose();
       disposed = true;
+      unregisterRelayout();
       resolveMountAll();
       detachInteractions();
       for (const ev of USER_SCROLL_EVENTS) el.removeEventListener(ev, dropAnchor, { capture: true });
@@ -1553,12 +1790,13 @@ export const createPreview: CreatePreview = (opts) => {
       elRo?.disconnect();
       for (const g of giant.values()) clearTimeout(g.timer);
       giant.clear();
-      for (const h of [winRaf, scrollRaf, settleRaf, mountAllRaf, focusRaf]) if (h) cancelAnimationFrame(h);
+      for (const h of [winRaf, scrollRaf, settleRaf, mountAllRaf, focusRaf, relayoutRaf]) if (h) cancelAnimationFrame(h);
       if (evictTimer) clearTimeout(evictTimer);
       if (staleRescueTimer) clearTimeout(staleRescueTimer);
       if (evictIdle) cancelIdle(evictIdle);
       el.remove();
     },
   };
+  const unregisterRelayout = registerPreviewRelayout(api, requestRelayout);
   return api;
 };

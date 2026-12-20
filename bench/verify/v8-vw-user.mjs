@@ -108,7 +108,7 @@ async function phaseA(browser) {
   const tm = await goto(S);
   r.loadMs = tm.loadAt - tm.start; r.editorMs = tm.editorAt - tm.start;
   r.buttonPressed = await pressed(S);
-  r.buttonTitle = await S.page.evaluate((b) => document.querySelector(b)?.title ?? null, BTN);
+  r.buttonTitle = await S.page.evaluate((b) => document.querySelector(b)?.getAttribute('aria-label') ?? null, BTN); // no native title since CONTRACT §12.4; aria-label holds the same text
   r.storedAtStart = await stored(S);
   r.startDocLen = (await src(S)).length;
   await sleep(2000);

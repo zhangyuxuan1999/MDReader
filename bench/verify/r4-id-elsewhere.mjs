@@ -70,7 +70,7 @@ const WAYS = [
     await page.mouse.click(p.x, p.y);
   }, (v, c) => ({ ok: !v.editing && markerLine(v.src) === c.marker0 && c.act !== 'capture', where: c.act + (v.src.includes('QQ') ? ' (QQ in the source where the focus went)' : '') })],
   ['toolbar', async () => {
-    const p = await page.evaluate(() => { const b = Array.from(document.querySelectorAll('.mdr-toolbar__btn')).find((x) => /加粗|Bold/i.test(x.title) && x.getBoundingClientRect().width > 0); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    const p = await page.evaluate(() => { const b = Array.from(document.querySelectorAll('.mdr-toolbar__btn')).find((x) => /加粗|Bold/i.test(x.getAttribute('aria-label') || '') && x.getBoundingClientRect().width > 0); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
     if (!p) throw new Error('no toolbar bold button');
     await page.mouse.click(p.x, p.y);
   }, (v, c) => ({ ok: !v.editing && c.act === 'editor' && v.src.includes('**QQ**') && !markerLine(v.src).startsWith('MARKQQ') && !markerLine(v.src).startsWith('MARKZ'), where: c.act })],

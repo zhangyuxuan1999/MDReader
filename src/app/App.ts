@@ -6,6 +6,7 @@ import {
   LS_MODE,
   LS_PREVIEW_EDIT,
   LS_TOC,
+  type BlockInfo,
   type CommandId,
   type CommandRegistry,
   type DocStats,
@@ -31,11 +32,14 @@ import {
 import { isolateHistory, redo, undo } from '@codemirror/commands';
 import { createBus } from '../shared/bus';
 import { T } from '../shared/i18n';
-import { createEditor, disposeEditor } from '../editor/createEditor';
-import { createToolbar, disposeToolbar, setToolbarEditorRouter, setToolbarPreviewEdit, setToolbarTheme } from '../editor/toolbar';
-import { createPalette, disposePalette } from '../editor/palette';
+import { createEditor, disposeEditor, type DisposableEditorApi } from '../editor/createEditor';
+import { createToolbar, disposeToolbar, setToolbarEditorRouter, setToolbarFontSize, setToolbarPreviewEdit, setToolbarTheme, setToolbarTipKey } from '../editor/toolbar';
+import { createPalette, disposePalette, setPaletteFocusFallback } from '../editor/palette';
 import { createPreview } from '../preview/createPreview';
 import { createScrollSync } from '../preview/scrollSync';
+// CONTRACT §12.3: the preview's relayout request lives in its own module. App must never need a new export of
+// createPreview.ts or scrollSync.ts: the full-App test files factory-mock both (a missing export throws).
+import { requestPreviewRelayout } from '../preview/relayout';
 // `disposeToc` is the preview module's teardown hook for the frozen TocApi (side-table pattern, like
 // disposeToolbar / disposeTheme).
 import { createToc, disposeToc } from '../preview/toc';
@@ -43,6 +47,9 @@ import { sanitizeHtmlString } from '../preview/sanitize';
 import { createCommandRegistry } from './registry';
 import { createLayout, disposeLayout, installSplitResize } from './layout';
 import { createTheme, disposeTheme } from './theme';
+import { createTypography, FONT_SIZE, type TypographyApi, type TypographyState } from './typography';
+import { installTooltips } from './tooltip';
+import { createSettingsPanel } from './settingsPanel';
 import { createStatusBar, disposeStatusBar, setStatusPreviewEditing } from './statusbar';
 import { installShortcuts } from './shortcuts';
 import { createWorkerClient } from './workerClient';
@@ -69,6 +76,8 @@ import { downloadText } from '../files/legacyBackend';
 export interface AppHandle {
   editor: EditorApi; preview: PreviewApi; bus: EventBus; registry: CommandRegistry; worker: WorkerClientApi;
   layout: LayoutApi; theme: ThemeApi;
+  /** The reading typography of this window (CONTRACT §12.7; a test hook for scripts). */
+  typography: TypographyApi;
   loadText(text: string, name?: string): Promise<void>;
   getText(): string;
   dispose(): void;
@@ -95,6 +104,11 @@ const PROGRESS_MIN_BLOCKS = 100;
 const MAX_SAMPLES = 200;
 const OPEN_FILE_LABEL = '打开文件…';
 const NO_RECENT_LABEL = '暂无最近文件';
+/** The file chip's tooltip (CONTRACT §12.4: data-tip, never a native title in the top bar). */
+const RECENT_TIP = '最近文件';
+/** zh-CN titles of the reading-typography commands (CONTRACT §12.7; src/shared/i18n.ts is frozen). The native menu
+ *  (electron/menu.mjs) and the toolbar's fallback titles say the same. */
+const TYPO_T = { settings: '设置…', larger: '增大字号', smaller: '减小字号', reset: '恢复默认字号' } as const;
 const UNSUPPORTED_FILE = '仅支持打开 Markdown 文本文件（.md / .markdown / .txt）';
 /** Desktop-only zh-CN strings (src/shared/i18n.ts is frozen). */
 const LEGACY_ENCODING_TOAST = (label: string): string =>
@@ -121,6 +135,19 @@ const NARROW_QUERY = '(max-width: 900px)';
 /** Frames on which a mode switch re-checks that the newly shown pane still sits on the captured line. */
 const MODE_SETTLE_PASSES = 3;
 const MODE_SETTLE_FRACTION = 0.25;
+/** 分栏 after a size change: scroll sync comes back once neither pane has moved for this many frames after the restore's
+ *  last settle pass (a scroll event reaches the sync a frame after its write), and at the latest after
+ *  SYNC_RESUME_FRAMES frames. */
+const SYNC_QUIET_FRAMES = 2;
+const SYNC_RESUME_FRAMES = 20;
+/** Input that ends a size change's restore chain at once, in every mode (its passes and, in 分栏, that wait; scroll sync
+ *  follows as usual from there): the reader scrolls or touches a pane, or presses any key that is not a bare modifier —
+ *  a chord too: ⌘↓, ⌘G, ⌘Z or a pasted ⌘V scroll the editor as much as PageDown or typing (fix2 round: the preview never
+ *  followed a ⌘↓ during the wait). The next ⌘= is no exception to worry about: the shortcut listener (window, capture)
+ *  runs before this one (document, capture), and that step's before() has already replaced the chain with its own burst.
+ *  A bare modifier is not input: the ⌘ of that ⌘= arrives first. A mode switch's passes are not ended by input. */
+const PANE_INPUT_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const;
+const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'AltGraph', 'Shift', 'CapsLock', 'Fn']);
 /** Installed KaTeX version (node_modules/katex); its fonts are referenced from the CDN by the export. */
 const KATEX_VERSION = '0.18.5';
 const KATEX_FONT_CDN = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/fonts/`;
@@ -340,7 +367,17 @@ async function loadExportCss(withMath: boolean): Promise<string> {
   return parts.join('\n');
 }
 
-/** Right-aligned file name + dirty dot in the toolbar; click opens the recent-files list. */
+/** 设置's suggestions for a custom font, desktop app only (CONTRACT §12.6): the installed families from Chromium's Local
+ *  Font Access, each once, sorted. Without the API the list is empty; the panel ignores a rejection. */
+async function listLocalFonts(): Promise<string[]> {
+  const query = (window as Window & { queryLocalFonts?: () => Promise<ReadonlyArray<{ family: string }>> }).queryLocalFonts;
+  if (typeof query !== 'function') return [];
+  const fonts = await query.call(window);
+  return [...new Set(fonts.map((f) => f.family))].sort((a, b) => a.localeCompare(b));
+}
+
+/** Right-aligned file name + dirty dot in the toolbar; click opens the recent-files list. Its tooltip is the toolbar's
+ *  fast one (data-tip, src/app/tooltip.ts), which stays away while the list it opens is up (aria-expanded). */
 function createFileMenu(
   toolbar: HTMLElement,
   o: { listRecent(): Promise<RecentEntry[]>; openRecent(e: RecentEntry): void; openPicker(): void },
@@ -350,7 +387,12 @@ function createFileMenu(
   host.className = 'mdr-toolbar__file';
   host.setAttribute('role', 'button');
   host.tabIndex = 0;
-  host.title = '最近文件';
+  host.dataset.tip = RECENT_TIP;
+  // The native title gave screen readers this description too (VoiceOver: "small.md，最近文件，菜单按钮"); data-tip
+  // reaches only the pointer.
+  host.setAttribute('aria-description', RECENT_TIP);
+  host.setAttribute('aria-haspopup', 'menu');
+  host.setAttribute('aria-expanded', 'false');
   const dot = doc.createElement('span');
   dot.className = 'mdr-toolbar__dot';
   dot.hidden = true;
@@ -363,6 +405,7 @@ function createFileMenu(
   const close = (): void => {
     list?.remove();
     list = null;
+    host.setAttribute('aria-expanded', 'false');
   };
   const item = (label: string, cls: string, run?: () => void): HTMLLIElement => {
     const li = doc.createElement('li');
@@ -384,6 +427,7 @@ function createFileMenu(
     if (list) return;
     list = ul;
     host.appendChild(ul);
+    host.setAttribute('aria-expanded', 'true');
   };
   host.addEventListener('click', (e) => {
     if ((e.target as Element).closest('.mdr-recent')) return;
@@ -418,10 +462,14 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     ? loadInlineEdit().then(() => {}, () => {})
     : null;
 
-  // ---- construction order: bus, registry, theme, layout → editor → preview → toc, sync, statusbar, toolbar, palette → worker
+  // ---- construction order: bus, registry, theme, typography, layout → editor → preview → toc, sync, statusbar, toolbar,
+  // palette → worker
   const bus = createBus();
   const registry = createCommandRegistry();
   const theme = createTheme();
+  // CONTRACT §12.2: the stored reading typography is on <html> before anything is laid out — the preview reads its
+  // metrics when it is created, CodeMirror measures its first lines with them.
+  const typography = createTypography();
   const layout = createLayout(root);
   const { els } = layout;
 
@@ -451,6 +499,11 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const statusbar = createStatusBar(els.statusbar);
   const toolbar: ToolbarApi = createToolbar(els.toolbar, registry);
   setToolbarTheme(toolbar, theme.resolved());
+  // The 字号 group: this window's size, and the 设置 size its number returns to (CONTRACT §12.4).
+  const showFontSize = (s: TypographyState): void =>
+    setToolbarFontSize(toolbar, { size: s.size, base: s.prefs.fontSize, min: FONT_SIZE.min, max: FONT_SIZE.max });
+  showFontSize(typography.state());
+  const offFontSize = typography.onChange(showFontSize);
   const palette: PaletteApi = createPalette(els.overlay, registry);
   const toasts = createToasts(els.overlay);
   const toast = (spec: ToastSpec): void => { toasts.show(spec); };
@@ -523,6 +576,9 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const files = createFileService(recent);
   // Desktop shell (CONTRACT §10). Absent in the web build, where everything below is a no-op.
   const native = getNative();
+  // §12.4: on the desktop 新建 runs by ⌘N through the native menu's accelerator (electron/menu.mjs registers that one
+  // natively; the window binds no key for it, so 0.2.1's title showed none). Its tip names the key, display only.
+  if (native) setToolbarTipKey(toolbar, 'file.new', 'Mod-n');
   let nativeWiring: NativeWiring | null = null;
   /** Lets the native 另存为 dialog start in the current file's folder. */
   const noteOpened = isNativeFileService(files) ? (f: OpenedFile | null) => files.noteOpened(f) : () => {};
@@ -615,6 +671,8 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     openRecent: (e) => void openRecent(e),
     openPicker: () => void openViaPicker(),
   });
+  // CONTRACT §12.5: one delegated listener set for every [data-tip] of the top bar, the file chip included.
+  const tooltips = installTooltips(els.toolbar, els.overlay);
 
   // Status refresh is rAF-coalesced: onChanges runs inside CM's update listener and must not touch the DOM.
   let statusFrame = 0;
@@ -751,6 +809,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     previewEditing: () => previewEdit.sessionActive(),
   });
   const unsub = [
+    offFontSize,
     bus.on('doc:cursor', (e) => {
       toc.setActiveLine(e.line);
       statusbar.setCursor(e.line, e.col);
@@ -796,28 +855,199 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   }
 
   // ---- mode / toc / theme
+  type Pane = 'editor' | 'preview';
+  type Place = { line: number; fraction: number };
   const panes = { editor, preview } as const;
+  /** The settle chain in flight: restorePosition's passes, then — 分栏 after a size change — the wait before scroll sync
+   *  comes back. One at a time; a new chain, a size change starting (before()), a navigation, the reader's input during
+   *  a size change's chain (sizeChain) and dispose cancel it. */
   let modeSettleRaf = 0;
-  /** Puts `follower` on the captured line and re-checks on the next frames: a pane that has just become
-   *  visible measures afterwards (CodeMirror line heights, preview block mounts), which can shift its
-   *  top line away from where scrollToLine put it. In split mode the other pane follows through the sync. */
-  const restorePosition = (follower: 'editor' | 'preview', pos: { line: number; fraction: number }, split: boolean): void => {
-    const pane = panes[follower];
-    const apply = (): void => {
-      pane.scrollToLine(pos.line, pos.fraction);
-      if (split) sync.syncNow(follower);
+  /** While a mode switch's passes run: the place it puts on top and the panes it puts it on (the follower; in 分栏 the
+   *  other pane too, which scroll sync lines up with it). A size change starting meanwhile takes this place instead of
+   *  reading those panes: a pane just shown has not measured yet and its height map does not hold the place being read
+   *  (预览 → 编辑, then ⌘= before the next frame, read 9220 as 5750 on medium.md). Cleared after the last pass. */
+  let settleTarget: { panes: readonly Pane[]; pos: Place } | null = null;
+  /** 分栏 after a size change: scroll sync is off until the chain is over (resumeSyncWhenQuiet). */
+  let syncResume = false;
+  /** The chain in flight puts a size change's capture back (the burst frame's restorePosition), in any mode: the reader's
+   *  own scroll, press or key ends it (onPaneInput / onKeyInput) — what the reader does right after a size change wins
+   *  over the restore. A mode switch's chain is not this: input does not end its passes. */
+  let sizeChain = false;
+  const cancelSettle = (): void => {
+    if (modeSettleRaf) cancelAnimationFrame(modeSettleRaf);
+    modeSettleRaf = 0;
+    settleTarget = null;
+    syncResume = false;
+    sizeChain = false;
+  };
+  /** Scroll sync back on once neither pane has moved for SYNC_QUIET_FRAMES frames (at the latest after
+   *  SYNC_RESUME_FRAMES). A pane's scroll event — the restore's own last write, CodeMirror's re-measure — reaches the
+   *  sync a frame after the write, and an enabled sync would then put the other pane on this one's top line: after a
+   *  TOC jump the editor centres the heading and the preview has it on top, and ⌘= slid it 12 lines down the preview. */
+  const resumeSyncWhenQuiet = (): void => {
+    const tops = (): string => `${editor.view.scrollDOM.scrollTop}/${preview.el.scrollTop}`;
+    let last = tops();
+    let quiet = 0;
+    let left = SYNC_RESUME_FRAMES;
+    const wait = (): void => {
+      modeSettleRaf = 0;
+      const now = tops();
+      quiet = now === last ? quiet + 1 : 0;
+      last = now;
+      if (quiet < SYNC_QUIET_FRAMES && --left > 0) {
+        modeSettleRaf = requestAnimationFrame(wait);
+        return;
+      }
+      syncResume = false;
+      sizeChain = false;
+      sync.setEnabled(layout.getMode() === 'split');
     };
-    apply();
+    modeSettleRaf = requestAnimationFrame(wait);
+  };
+  /** Puts each pane of `targets` on its captured line and re-checks on the next frames: a pane that has just become
+   *  visible measures afterwards (CodeMirror line heights, preview block mounts), which can shift its top line away
+   *  from where scrollToLine put it. `follow` (a mode switch into split mode): the other pane follows through the sync.
+   *  `modeSwitch`: settleTarget holds the place until the last pass. `resumeSync`: scroll sync comes back after it.
+   *  `size`: a size change's restore — the reader's input ends it (sizeChain). */
+  const restorePosition = (
+    targets: ReadonlyArray<{ pane: Pane; pos: Place }>,
+    o: { follow?: boolean; modeSwitch?: boolean; resumeSync?: boolean; size?: boolean } = {},
+  ): void => {
+    const apply = (t: { pane: Pane; pos: Place }): void => {
+      panes[t.pane].scrollToLine(t.pos.line, t.pos.fraction);
+      if (o.follow) sync.syncNow(t.pane);
+    };
+    cancelSettle();
+    for (const t of targets) apply(t);
+    if (o.modeSwitch && targets.length) {
+      settleTarget = { panes: o.follow ? ['editor', 'preview'] : targets.map((t) => t.pane), pos: targets[0].pos };
+    }
+    syncResume = !!o.resumeSync;
+    sizeChain = !!o.size;
     let passes = 0;
     const check = (): void => {
       modeSettleRaf = 0;
-      const got = pane.topVisible();
-      if (got.line !== pos.line || Math.abs(got.fraction - pos.fraction) > MODE_SETTLE_FRACTION) apply();
-      if (++passes < MODE_SETTLE_PASSES) modeSettleRaf = requestAnimationFrame(check);
+      for (const t of targets) {
+        const got = panes[t.pane].topVisible();
+        if (got.line !== t.pos.line || Math.abs(got.fraction - t.pos.fraction) > MODE_SETTLE_FRACTION) apply(t);
+      }
+      if (++passes < MODE_SETTLE_PASSES) {
+        modeSettleRaf = requestAnimationFrame(check);
+        return;
+      }
+      settleTarget = null;
+      if (syncResume) resumeSyncWhenQuiet();
+      else sizeChain = false;
     };
-    if (modeSettleRaf) cancelAnimationFrame(modeSettleRaf);
     modeSettleRaf = requestAnimationFrame(check);
   };
+  /** The reader's own input during a size change's chain, in any mode: the chain ends (no pass pulls a pane back) and,
+   *  in 分栏, scroll sync is back at once. A mode switch's chain goes on (input does not end its passes). */
+  const onPaneInput = (): void => {
+    if (!sizeChain) return;
+    const resume = syncResume;
+    cancelSettle();
+    if (resume) sync.setEnabled(layout.getMode() === 'split');
+  };
+  const onKeyInput = (e: KeyboardEvent): void => {
+    if (sizeChain && !MODIFIER_KEYS.has(e.key)) onPaneInput();
+  };
+  for (const ev of PANE_INPUT_EVENTS) {
+    editor.view.scrollDOM.addEventListener(ev, onPaneInput, { passive: true, capture: true });
+    preview.el.addEventListener(ev, onPaneInput, { passive: true, capture: true });
+  }
+  document.addEventListener('keydown', onKeyInput, true);
+  // A navigation (TOC, a link, the preview) positions both panes itself, as scroll sync's own follow chain is dropped
+  // for it: no pass may pull a pane back, and sync is back at once (its navigation suppression covers the settling).
+  unsub.push(bus.on('nav:gotoLine', () => {
+    const resume = syncResume;
+    cancelSettle();
+    if (resume) sync.setEnabled(layout.getMode() === 'split');
+  }));
+
+  // CONTRACT §12.3, the one choke point of the reading typography: A− / A+, ⌘= / ⌘-, 设置 and another window's 设置 (a
+  // storage event) all change the --mdr-content-* variables through these hooks. Neither pane notices a variable by
+  // itself — CodeMirror keeps its measured line heights, the preview its height estimates, and the preview's em-based
+  // margins defeat the browser's scroll anchoring (the reading line moved 1420 px for 16→22 px) — so the place read is
+  // taken from the old layout before the write and put back once both panes have measured the new one. A burst (key
+  // repeat, quick clicks) is captured at its first change and restored once, in the frame after it. Every pane on
+  // screen keeps its own place: in 分栏 both, whichever one scroll sync follows (review fix round, lead: a size change
+  // keeps what is on screen in both panes; re-syncing them moved the preview by however far the panes disagreed). What
+  // the reader does right after the change wins over the restore (fix2 round): a caret move in the focused editor before
+  // the burst frame that took the caret off the screen being restored keeps the editor where CodeMirror scrolled it, and
+  // input during the chain ends it (sizeChain).
+  let typoFrame = 0;
+  /** The burst being captured: its mode, each pane's place, and the editor's main selection head at the capture. */
+  let typoBurst: { mode: Mode; at: Array<{ pane: Pane; pos: Place }>; head: number } | null = null;
+  /** The focus is in the editor pane: its text, or one of its own panels (查找, 跳转到行) — not the preview, where an
+   *  in-preview edit session's writes move the editor's head too. */
+  const editorFocused = (): boolean => editor.hasFocus() || editor.view.dom.contains(document.activeElement);
+  /** Burst frame, after CodeMirror's measure laid the new size out: would the editor's selection head be on screen with
+   *  the editor put back on `cap`? The caret as drawn when CodeMirror has it rendered, else its whole line. */
+  const headOnScreenAt = (cap: Place): boolean => {
+    const v = editor.view;
+    const height = v.scrollDOM.clientHeight;
+    if (!(height > 0)) return false;
+    const doc = v.state.doc;
+    const capBlock = v.lineBlockAt(doc.line(Math.min(Math.max(1, Math.round(cap.line)), doc.lines)).from);
+    const top = capBlock.top + Math.min(1, Math.max(0, cap.fraction)) * capBlock.height;
+    const head = v.state.selection.main.head;
+    const drawn = v.coordsAtPos(head);
+    const docTop = drawn ? v.documentTop : 0;
+    const at = drawn ? { top: drawn.top - docTop, bottom: drawn.bottom - docTop } : v.lineBlockAt(head);
+    return at.top >= top - 1 && at.bottom <= top + height + 1;
+  };
+  typography.setHooks({
+    before() {
+      if (typoFrame) return;
+      const mode = layout.getMode();
+      // A hidden pane is left to the next mode switch.
+      const shown: Pane[] = mode === 'preview' ? ['preview'] : mode === 'edit' ? ['editor'] : ['editor', 'preview'];
+      const switching = settleTarget && modeSettleRaf ? settleTarget : null;
+      typoBurst = {
+        mode,
+        at: shown.map((pane) => ({ pane, pos: switching?.panes.includes(pane) ? switching.pos : panes[pane].topVisible() })),
+        head: editor.view.state.selection.main.head,
+      };
+      // The burst frame restores the panes: an older chain must not pull one back meanwhile, nor resume scroll sync.
+      cancelSettle();
+      (editor as DisposableEditorApi).beforeTypography();
+      requestPreviewRelayout(preview);
+      // Neither pane may follow the other's intermediate measures (nor, below, the restore of the other).
+      if (mode === 'split') sync.setEnabled(false);
+    },
+    after() {
+      (editor as DisposableEditorApi).afterTypography();
+      if (typoFrame) return;
+      // Requested after CodeMirror's measure and the preview's relayout frame, so it runs last in that frame.
+      typoFrame = requestAnimationFrame(() => {
+        typoFrame = 0;
+        const b = typoBurst;
+        typoBurst = null;
+        const m = layout.getMode();
+        // A mode switch in between has positioned the panes itself (and set scroll sync for its mode).
+        const restore = !!b && b.mode === m;
+        // The reader moved the caret in the editor since the capture (a caret key such as ⌘↓ or PageDown, find next,
+        // typing) and the editor's capture would leave it off screen: CodeMirror has already scrolled the head into
+        // view in the new layout, in the frame's measure that ran before this one. The editor stays there and, in 分栏,
+        // the preview follows it instead of going back to its own capture. A caret that stays on the restored screen
+        // (an arrow within the line, typing) is restored as before: the reading place and the caret both stay. Only
+        // with the focus in the editor: an in-preview edit session's writes move the editor's head too, and there each
+        // pane keeps its place (the preview the reader types in must not jump).
+        const edCap = b && restore && m !== 'preview' ? b.at.find((t) => t.pane === 'editor') : undefined;
+        if (b && edCap && editorFocused() && editor.view.state.selection.main.head !== b.head && !headOnScreenAt(edCap.pos)) {
+          cancelSettle();   // a mode switch's chain started in between (分栏 → 编辑 → 分栏) would drag the panes back
+          sync.setEnabled(m === 'split');
+          if (m === 'split') sync.syncNow('editor');
+          return;
+        }
+        // In 分栏 sync stays off until both panes have settled on their own lines.
+        sync.setEnabled(m === 'split' && !restore);
+        if (b && restore) restorePosition(b.at, { resumeSync: m === 'split', size: true });
+      });
+    },
+  });
+
   const applyMode = (m: Mode, initial: boolean): void => {
     const prev = layout.getMode();
     if (!initial && prev === m) return;
@@ -835,7 +1065,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     // That focus() is ours, not the user's: its `focusin` just made the editor drop the preview's
     // mirror. Put the remembered focus line back so both panes keep tinting the same line (CONTRACT §9).
     if (!initial) focusLine.reassert();
-    if (plan && pos) restorePosition(plan.follower, pos, m === 'split');
+    if (plan && pos) restorePosition([{ pane: plan.follower, pos }], { follow: m === 'split', modeSwitch: true });
     toolbar.setMode(m);
     statusbar.setMode(m);
     bus.emit('mode:changed', m);
@@ -1064,9 +1294,25 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     draftOffer = dismiss;
   };
 
+  /** Who started a load (CONTRACT §12.6, fix round 4). 'reader': a drop, 打开…, 新建, a recent file of the toolbar's
+   *  list, 重新载入 in the conflict toast, and the shell's open-file (Finder, 打开方式, 文件 → 打开最近, the Dock, the
+   *  launch document). 'app', by itself: the R7 (a) re-read after its own save, the first document, the test hooks
+   *  (__mdr.loadText / loadUrl, ?doc=). */
+  type LoadBy = 'reader' | 'app';
+  /** 设置, the command palette or a question (.mdr-dialog) is on screen: a load does not take the keyboard from it. */
+  const overlayUp = (): boolean => settings.isOpen() || palette.isOpen() || !!els.overlay.querySelector('.mdr-dialog');
+
   /** `decidedDuring` (R7 (c)): saves that were in flight when the replacement was decided without a question
    *  (重新载入); they count for the discarded draft as if still in flight. */
-  const openFile = async (f: OpenedFile, decidedDuring: PendingSave[] = []): Promise<void> => {
+  const openFile = async (f: OpenedFile, by: LoadBy, decidedDuring: PendingSave[] = []): Promise<void> => {
+    // §12.6: a load the reader started closes 设置 and the palette before the new document is shown. Its 保存 / 丢弃
+    // question came first, above them (取消 never gets here: the overlay and its focus stay as they were); a read that
+    // failed never gets here either. Each closes as it always does (pending fields of 设置 are applied, the focus goes
+    // back where it was before it opened); the editor then takes the focus below, as for any load.
+    if (by === 'reader') {
+      if (palette.isOpen()) palette.close();
+      settings.close();
+    }
     performance.mark('mdr:open');
     // A different document: nothing is focused until the user interacts with it again.
     focusLine.reset();
@@ -1102,7 +1348,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
           // (not while a preview session is open: its keystrokes may not be in CodeMirror yet)
           if (docEpoch !== epochAtOpen || editor.version !== v || previewEdit.sessionActive()) return;
           try {
-            await openFile(await readAgain(f, f.docId));
+            await openFile(await readAgain(f, f.docId), 'app');
           } catch {
             /* the file stays as it was read */
           }
@@ -1124,7 +1370,12 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     w.draft('enable');
     bus.emit('doc:loaded', { docId: f.docId, name: f.name });
     refreshStatus();
-    if (layout.getMode() !== 'preview') editor.focus();
+    // The block of the session an overlay's opening ended was the replaced document's: a menu command after an app's
+    // load under the overlay runs at CodeMirror's caret (runShellCommand).
+    settingsSession = paletteSession = null;
+    // The editor takes the keyboard, except in 预览 (hidden) and while 设置, the palette or a question is on screen: only
+    // a load the app started by itself gets here with one up (the R7 (a) re-read runs while the reader is in any of them).
+    if (layout.getMode() !== 'preview' && !overlayUp()) editor.focus();
     noteOpened(f);
     if (f.handle || f.path) void recent.push({ docId: f.docId, name: f.name, handle: f.handle, path: f.path, openedAt: Date.now() });
     addNativeRecent(f.path);
@@ -1191,7 +1442,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       const unchanged = file === asked.doc && editor.version === asked.version;
       if (!unchanged && !(await confirmDiscard())) return;
       try {
-        await openFile(await readAfterSave(picked, writesAtPanel));
+        await openFile(await readAfterSave(picked, writesAtPanel), 'reader');
       } catch (err) {
         openFailed(picked.path ?? nameKey(picked.name), openFailureToast(err, { name: picked.name, desktop: !!native }));
       }
@@ -1202,7 +1453,9 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const nativeOpener = createNativeOpener({
     confirmDiscard,
     readPath: (p) => readNativePath(p, native),
-    load: openFile,
+    // Every path here is one the reader opened: Finder, 打开方式, 文件 → 打开最近, the Dock, the launch document, the
+    // toolbar's recent list.
+    load: (f) => openFile(f, 'reader'),
     forgetRecent: async (path, docId) => {
       const id = docId ?? (await recent.findByPath(path))?.docId;
       if (!id) return false;
@@ -1221,7 +1474,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     return docGuard.run(async () => {
       if (!(await confirmDiscard(gestureBound()))) return;
       try {
-        await openFile(await files.openHandle(h, e.docId));
+        await openFile(await files.openHandle(h, e.docId), 'reader');
       } catch (err) {
         const missing = err instanceof DOMException && err.name === 'NotFoundError';
         if (missing) await recent.remove(e.docId);
@@ -1233,7 +1486,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const newFile = (): Promise<void> =>
     docGuard.run(async () => {
       if (!(await confirmDiscard())) return;
-      await openFile(files.newFile());
+      await openFile(files.newFile(), 'reader');
     });
 
   /** The shell decodes a file with its real encoding (GBK, Big5, UTF-16 …) and writes it back the
@@ -1253,7 +1506,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       const during = savesOf(file.docId);
       await ownSaveSettled();
       try {
-        await openFile(await readNativePath(path, native), during);
+        await openFile(await readNativePath(path, native), 'reader', during);
       } catch (err) {
         openFailed(path, openFailureToast(err, { name: file.name, desktop: !!native }));
       }
@@ -1373,6 +1626,105 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     }
   };
 
+  /** The `section.md-block` of the preview that `el` is or sits in, whether or not it is still in the document: the block of
+   *  a preview-edit session that the opening of 设置 or the palette ended (re-rendered while the overlay was open, it has
+   *  left the document: `closest` still finds it there, preview.blockOfElement does not). Null for anything else. */
+  const previewBlockOf = (el: Element | null): HTMLElement | null => {
+    const block = el?.closest?.<HTMLElement>('section.md-block') ?? null;
+    return block && (!block.isConnected || els.preview.contains(block)) ? block : null;
+  };
+  /** That block's source lines: its own while the preview still shows it, else those of the block the preview now shows
+   *  under its data-id (re-rendered meanwhile); null when it shows none. */
+  const blockInfoOf = (block: HTMLElement): BlockInfo | null => {
+    const info = preview.blockOfElement(block);
+    if (info) return info;
+    const now = block.dataset.id ? preview.elementOfBlock(Number(block.dataset.id)) : null;
+    return now && now !== block ? preview.blockOfElement(now) : null;
+  };
+  /** §11's placement for an editor command that leaves a preview-edit session for the editor (routeToSession, and after an
+   *  overlay ended the session, CONTRACT §12.6): CodeMirror's caret to the start of the block's first line (clamped to the
+   *  last line) unless its head is in the block's lines already. Selection only, no scrollIntoView: nothing scrolls. */
+  const caretIntoBlock = (info: BlockInfo): void => {
+    const { state } = editor.view;
+    const line = state.doc.lineAt(state.selection.main.head).number;
+    if (line < info.startLine || line >= info.startLine + info.lineCount) {
+      editor.view.dispatch({ selection: { anchor: state.doc.line(Math.min(info.startLine, state.doc.lines)).from } });
+    }
+  };
+  /** The block of the preview-edit session that the opening of 设置 / the palette ended (previewBlockOf the element focused
+   *  then), recorded as the overlay opens — view.settings before its commit, view.palette before palette.open() — and
+   *  only when a session was live at that moment: a link or task box focused in the preview without a session is not
+   *  one. An open overlay keeps its record; the next open replaces it. An editor command after the overlay acts on that
+   *  block: chosen in the palette (overlayFocusFallback) or in the native menu while the overlay is open
+   *  (runShellCommand, which uses it once). */
+  let settingsSession: HTMLElement | null = null;
+  let paletteSession: HTMLElement | null = null;
+
+  /** Where the keyboard goes when 设置 or the command palette closes and the element focused before it opened cannot take
+   *  it back (CONTRACT §12.6 (c); both refocus a focusable one themselves and leave a <body> focus on <body>). Mostly that
+   *  is the block of a preview-edit session the opening ended: still in the document but no longer editable, or
+   *  re-rendered meanwhile. For any element in a block of the preview, in the document or not, the focus stays on
+   *  <body>, whether or not the session typed — nothing is selected and nothing scrolls; Space pages the preview and a
+   *  typed letter does nothing until the reader clicks the paragraph again. CodeMirror's caret is not the reader's place
+   *  there: a session that wrote leaves it at the end of the written block (in a long list a hundred lines below the
+   *  edit, both panes jumping there with the next key), one that wrote nothing leaves it where it was (line 1 after
+   *  opening a file, or by chance in that block). Any other element (one that left the document) gives the editor the
+   *  keyboard at its own caret. `editorCommand` (an editor command chosen in the palette — 标题, 加粗, 查找 … — runs
+   *  next): the editor takes the focus, and when the palette's opening ended that block's session (paletteSession) §11's
+   *  placement comes first (caretIntoBlock; a block re-rendered meanwhile is looked up by its data-id, and the command
+   *  runs at the caret as before when the preview no longer shows it), so the command acts on that block and not at an
+   *  old caret off screen. 预览 hides the editor: nothing is focused and nothing moves (the palette runs a command where
+   *  it always did). */
+  const overlayFocusFallback = (prev: Element, editorCommand = false): void => {
+    const hidden = layout.getMode() === 'preview';
+    const block = previewBlockOf(prev);
+    if (block) {
+      if (!editorCommand || hidden) return;
+      const info = block === paletteSession ? blockInfoOf(block) : null;
+      if (info) caretIntoBlock(info);
+    }
+    if (!hidden) editor.focus();
+  };
+  setPaletteFocusFallback(palette, overlayFocusFallback);
+
+  // ---- 设置 (⌘,, CONTRACT §12.6). Its DOM is built on every open: creating it here costs nothing at startup.
+  const editSwitchListeners = new Set<(on: boolean) => void>();
+  const settings = createSettingsPanel({
+    overlay: els.overlay,
+    theme,
+    typography,
+    // The controller ⌘⇧E drives, without its toast (the switch shows the state, and the panel raises none). An enable
+    // that ends off (the editing code could not be loaded) announces nothing on the bus, so the switch is told the
+    // true state after every outcome.
+    previewEdit: {
+      isOn: () => previewEdit.isOn(),
+      set: (on) =>
+        previewEdit.set(on, () => {
+          const now = previewEdit.isOn();
+          for (const fn of Array.from(editSwitchListeners)) fn(now);
+        }),
+      onChange: (fn) => {
+        editSwitchListeners.add(fn);
+        const off = bus.on('previewEdit:changed', fn);
+        return () => {
+          editSwitchListeners.delete(fn);
+          off();
+        };
+      },
+    },
+    listFonts: native ? listLocalFonts : undefined,
+    anchor: () => els.toolbar.getBoundingClientRect(),
+    // 分栏: the panel hangs over the editor pane, so the rendered preview it changes stays in view.
+    align: () => (layout.getMode() === 'split' ? { left: els.editor.getBoundingClientRect().left } : null),
+    // The panel itself refocuses what had the focus before it opened and leaves a <body> focus on <body>, as the
+    // palette does. Only when that element cannot take it back (it left the document, or it is the block of the
+    // preview-edit session ⌘, committed) does this run, with that element.
+    restoreFocus: (prev) => overlayFocusFallback(prev),
+  });
+  /** While 设置 or the palette is open: the block of the preview-edit session its opening ended, else null. */
+  const overlaySessionBlock = (): HTMLElement | null =>
+    settings.isOpen() ? settingsSession : palette.isOpen() ? paletteSession : null;
+
   // ---- global commands (editor-scope commands are registered by createEditor)
   const reg = (id: Parameters<CommandRegistry['get']>[0], title: string, shortcut: string | undefined, run: () => void | Promise<void>): void =>
     registry.register({ id, title, shortcut, scope: 'global', run });
@@ -1387,7 +1739,11 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   reg('view.mode.preview', T.modePreview, undefined, () => setMode('preview'));
   reg('view.toggleToc', T.toggleToc, 'Mod-Shift-o', () => tocVis.set(!tocVis.shown()));
   reg('view.toggleTheme', T.toggleTheme, 'Mod-Shift-l', toggleTheme);
-  reg('view.palette', T.palette, 'Mod-Shift-p', () => palette.open());
+  reg('view.palette', T.palette, 'Mod-Shift-p', () => {
+    // Before the palette takes the focus, which ends a live session (an open palette keeps its record).
+    if (!palette.isOpen()) paletteSession = previewEdit.sessionActive() ? previewBlockOf(document.activeElement) : null;
+    palette.open();
+  });
   reg('view.mountAll', T.mountAll, undefined, () => preview.mountAll());
   reg('view.togglePreviewEdit', PREVIEW_EDIT_T.toggle, 'Mod-Shift-e', () => {
     // Rule L3: the toast says what is true once it is (on: when the editing code is installed); a failure has its own.
@@ -1395,6 +1751,24 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       if (r !== 'failed') toast({ text: r === 'on' ? PREVIEW_EDIT_T.on : PREVIEW_EDIT_T.off, timeoutMs: 1600 });
     });
   });
+  reg('view.settings', TYPO_T.settings, 'Mod-,', () => {
+    // From the native menu the palette may still be up, and the panel would open underneath it.
+    if (palette.isOpen()) palette.close();
+    // The panel takes the focus, and its 行高 / 字体 relayout the preview: a live session's text goes to the source first.
+    // The commit takes the focus from the session's block (Chromium drops the focus of an element the moment it stops
+    // being editable), so the panel is told where the keyboard was (settingsPanel.ts open(focusBefore)).
+    const focused = document.activeElement;
+    const live = previewEdit.sessionActive();
+    previewEdit.commit();
+    // An open panel keeps its first record and only takes the focus.
+    if (!settings.isOpen()) settingsSession = live ? previewBlockOf(focused) : null;
+    settings.open(focused);
+  });
+  // This window only (CONTRACT §12.2): the offset in sessionStorage; 设置 changes the size every new window starts with.
+  reg('view.fontLarger', TYPO_T.larger, 'Mod-=', () => typography.step(1));
+  reg('view.fontSmaller', TYPO_T.smaller, 'Mod--', () => typography.step(-1));
+  // No shortcut: ⌘0 is 正文. The toolbar's number does the same.
+  reg('view.fontReset', TYPO_T.reset, undefined, () => typography.resetWindow());
   /** An editor-scope command that arrived from outside the editor — a native menu item, or its
    *  shortcut pressed while the preview has focus. Those commands live in CodeMirror's keymap and
    *  act on the view, so the editor has to be on screen and focused first; without this ⌘B in 预览
@@ -1435,13 +1809,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     }
     const info = el ? preview.blockOfElement(el) : null;
     previewEdit.commit();
-    if (info) {
-      const { state } = editor.view;
-      const line = state.doc.lineAt(state.selection.main.head).number;
-      if (line < info.startLine || line >= info.startLine + info.lineCount) {
-        editor.view.dispatch({ selection: { anchor: state.doc.line(Math.min(info.startLine, state.doc.lines)).from } });
-      }
-    }
+    if (info) caretIntoBlock(info);
     return false;
   };
   setToolbarEditorRouter(toolbar, (id) => {
@@ -1449,14 +1817,35 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     runEditorCommand(id);
     return true;
   });
-  /** A command id from the native menu: editor-scope ones go through `runEditorCommand`. */
+  /** A command id from the native menu: editor-scope ones go through `runEditorCommand`. A menu click bypasses the
+   *  panel's hold on the keyboard, so 设置 is closed first: the command acts on what is on screen, never behind the
+   *  panel (设置… itself only focuses an open one). An editor command that arrives while 设置 or the palette is open
+   *  after its opening ended a preview-edit session (settingsSession / paletteSession) acts on that session's block, as
+   *  one chosen in the palette does (CONTRACT §12.6, fix round 3): §11's placement first (caretIntoBlock, the block
+   *  looked up by its data-id when it was re-rendered meanwhile), in every mode, since runEditorCommand shows the editor
+   *  (预览 → 分栏) before the command runs, as routeToSession places it for a live session. Before, the panel's close
+   *  left the focus on <body>, runEditorCommand found no session, and the command ran at CodeMirror's old caret — line 1
+   *  after opening a file — scrolling both panes to the top. */
   const runShellCommand = (id: CommandId): void => {
-    if (registry.get(id)?.scope === 'editor') runEditorCommand(id);
-    else registry.run(id);
+    const editorScope = registry.get(id)?.scope === 'editor';
+    const ended = editorScope && !previewEdit.sessionActive() ? overlaySessionBlock() : null;
+    if (id !== 'view.settings') settings.close();
+    if (!editorScope) {
+      registry.run(id);
+      return;
+    }
+    if (ended) {
+      // Once: the palette stays open under a menu command, and the reader may move the caret from there before the next.
+      settingsSession = paletteSession = null;
+      const info = blockInfoOf(ended);
+      if (info) caretIntoBlock(info);
+    }
+    runEditorCommand(id);
   };
   /** CodeMirror's own history, for 编辑 → 撤销 / 重做 (electron/menu.mjs: Chromium's Redo command
-   *  cannot reach it, so the menu items are ours). */
+   *  cannot reach it, so the menu items are ours). 设置 closes first, as for runShellCommand. */
   const runHistory = (cmd: typeof undo): void => {
+    settings.close();
     // Inside a preview session the menu items do what ⌘Z / ⇧⌘Z do there (decision U1: the session flushes,
     // steps the source's history and shows the result): hand the session the same keydown, instead of
     // undoing CodeMirror underneath it.
@@ -1595,7 +1984,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       }
       if (!(await confirmDiscard())) return;
       try {
-        await openFile(await readAfterSave(f, writesAtDrop));
+        await openFile(await readAfterSave(f, writesAtDrop), 'reader');
       } catch (err) {
         openFailed(dropKey, dropFailure(err));
       }
@@ -1620,6 +2009,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   // ---- hooks / overlay
   // A document loaded by name (?doc=…, __mdr.loadText) is a named, unmodified document: 'legacy' makes
   // fileState() report 「已保存」 instead of 「未命名」 (which is reserved for the empty scratch buffer).
+  // A load of the app's own (LoadBy): an open 设置 or palette stays, with the keyboard.
   const loadText = async (text: string, name: string = T.untitled): Promise<void> =>
     openFile({
       docId: `text:${name}`,
@@ -1627,7 +2017,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       text,
       lastModified: Date.now(),
       source: name === T.untitled ? 'new' : 'legacy',
-    });
+    }, 'app');
   const loadUrl = async (url: string): Promise<void> => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText} — ${url}`);
@@ -1636,7 +2026,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   };
 
   const handle: AppHandle = {
-    editor, preview, bus, registry, worker: w, layout, theme,
+    editor, preview, bus, registry, worker: w, layout, theme, typography,
     loadText,
     getText: () => editor.getText(),
     dispose() {
@@ -1647,6 +2037,9 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       if (firstIdleTimer) clearTimeout(firstIdleTimer);
       afterFirstIdle = null;
       setToolbarEditorRouter(toolbar, null);
+      setPaletteFocusFallback(palette, null);
+      settingsSession = null;
+      paletteSession = null;
       for (const off of unsub) off();
       offShortcuts();
       offSplit();
@@ -1662,7 +2055,18 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       root.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop, true);
       if (statusFrame) cancelAnimationFrame(statusFrame);
-      if (modeSettleRaf) cancelAnimationFrame(modeSettleRaf);
+      // The settle chain: its passes, and in 分栏 the wait that would turn scroll sync back on.
+      cancelSettle();
+      for (const ev of PANE_INPUT_EVENTS) {
+        editor.view.scrollDOM.removeEventListener(ev, onPaneInput, { capture: true });
+        preview.el.removeEventListener(ev, onPaneInput, { capture: true });
+      }
+      document.removeEventListener('keydown', onKeyInput, true);
+      // The panes go below while the typography still lives (it is disposed after them): no change may reach them now.
+      if (typoFrame) cancelAnimationFrame(typoFrame);
+      typography.setHooks(null);
+      settings.dispose();
+      tooltips.dispose();
       perf?.dispose();
       fileMenu.dispose();
       toasts.dispose();
@@ -1673,6 +2077,8 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       disposeToolbar(toolbar);
       disposePalette(palette);
       disposeStatusBar(statusbar);
+      // Its storage listener and the --mdr-content-* properties on <html> go (no hooks, no listeners).
+      typography.dispose();
       disposeTheme(theme);
       w.dispose();
       // Last: every module has released what it mounted INTO the layout, so the shell itself can go.
@@ -1706,10 +2112,10 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       await loadUrl(docParam);
     } catch (err) {
       toast({ text: `${T.fileOpen}失败：${errorMessage(err)}`, kind: 'error' });
-      await openFile(files.newFile());
+      await openFile(files.newFile(), 'app');
     }
   } else {
-    await openFile(files.newFile());
+    await openFile(files.newFile(), 'app');
   }
 
   // ---- desktop shell (CONTRACT §10)

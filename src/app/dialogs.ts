@@ -2,6 +2,15 @@
 // Escape = cancel; Enter activates the focused button only. The default focus is the confirm button,
 // except for destructive dialogs (danger:true) where it is 取消 so a reflex Enter never loses data.
 // Focus is returned to the previously focused element.
+// A press on the backdrop, outside the box, is cancel too, with any mouse button, and leaves the focus exactly where
+// Escape does (CONTRACT §12.7): src/editor/overlayPress.ts acts on the primary button's mousedown (fix round 4d), on a
+// context-menu press's contextmenu and on any other button's mouseup (fix round 4e), each default-prevented, so nothing
+// under the pointer is focused, selected or activated once the backdrop is gone. A press inside the box is left alone.
+// The keyboard stays in the question (fix round 4e): Tab / Shift-Tab, ⌥ or not, cycle its buttons (from the box itself,
+// which a click on its text focuses, Tab goes to the first and Shift-Tab to the last). Before, two Tabs reached <body>
+// and a third the toolbar, and the app's keys then acted behind the question (⌘B bolded the document, Enter ran 新建).
+
+import { installBackdropPress } from '../editor/overlayPress';
 
 export interface ConfirmOptions {
   text: string;
@@ -25,6 +34,21 @@ export interface ChoiceOptions {
   defaultId: string;
   /** Escape, a click on the backdrop, and Enter with focus outside any button all resolve to this. */
   cancelId: string;
+}
+
+/** Tab or Shift-Tab, with ⌥ or without: the keys of sequential focus navigation (Chromium on macOS moves the focus on
+ *  ⌥Tab as well, links included). With ⌘ or ⌃ the browser moves no focus, so those are left alone. */
+const isTab = (e: KeyboardEvent): boolean => e.key === 'Tab' && !e.metaKey && !e.ctrlKey;
+
+/** The question's Tab trap: the next (Shift: the previous) of its buttons, in DOM order and round; from anything that is
+ *  not one of them (the box itself) the first (Shift: the last). The browser's own Tab never runs. */
+function cycleFocus(order: readonly HTMLButtonElement[], active: Element | null, e: KeyboardEvent): void {
+  e.preventDefault();
+  if (order.length === 0) return;
+  const i = order.indexOf(active as HTMLButtonElement);
+  const step = e.shiftKey ? -1 : 1;
+  const next = i < 0 ? (e.shiftKey ? order.length - 1 : 0) : (i + step + order.length) % order.length;
+  order[next].focus();
 }
 
 /**
@@ -73,9 +97,8 @@ export function chooseDialog(parent: HTMLElement, o: ChoiceOptions): Promise<str
       resolve(id);
     };
     for (const [id, b] of buttons) b.addEventListener('click', () => finish(id));
-    backdrop.addEventListener('mousedown', (e) => {
-      if (e.target === backdrop) finish(o.cancelId);
-    });
+    installBackdropPress(backdrop, () => finish(o.cancelId)); // the focus stays where finish() puts it (header)
+    const order = [...buttons.values()];
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -85,6 +108,8 @@ export function chooseDialog(parent: HTMLElement, o: ChoiceOptions): Promise<str
         const active = doc.activeElement as HTMLElement | null;
         const id = active?.dataset?.choice;
         finish(id && buttons.has(id) ? id : o.cancelId);
+      } else if (isTab(e)) {
+        cycleFocus(order, doc.activeElement, e);
       }
     });
     parent.appendChild(backdrop);
@@ -132,9 +157,7 @@ export function confirmDialog(parent: HTMLElement, o: ConfirmOptions): Promise<b
     };
     okBtn.addEventListener('click', () => finish(true));
     cancelBtn.addEventListener('click', () => finish(false));
-    backdrop.addEventListener('mousedown', (e) => {
-      if (e.target === backdrop) finish(false);
-    });
+    installBackdropPress(backdrop, () => finish(false)); // the focus stays where finish() puts it (header)
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -143,6 +166,8 @@ export function confirmDialog(parent: HTMLElement, o: ConfirmOptions): Promise<b
         // Enter only ever activates the focused button; with focus elsewhere in the dialog it means cancel.
         e.preventDefault();
         finish(doc.activeElement === okBtn);
+      } else if (isTab(e)) {
+        cycleFocus([cancelBtn, okBtn], doc.activeElement, e);
       }
     });
     parent.appendChild(backdrop);

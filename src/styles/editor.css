@@ -6,6 +6,16 @@
 .cm-editor {
   height: 100%;
 }
+/* CodeMirror's own layers stay inside the editor (CONTRACT §12.7, fix round 4c). Its base theme stacks its parts with
+   z-index: the find / go-to-line panels (.cm-panels, sticky) 300, the gutters 200, the cursor and selection layers. Only
+   .cm-scroller (z-index 0) held the gutters and layers; .cm-editor formed no stacking context, so an open panel competed
+   in the page's own and was drawn above the whole .mdr-overlay (100: the palette, 设置, a question, the toasts, the
+   toolbar's tooltip), the recent-files menu (50), the drag-over veil (60) and the narrow window's TOC drawer (70), and
+   took their clicks. Isolated (no z-index of its own), the editor is one stacking context, painted where it was before
+   (positioned, z-index auto, in tree order: below all of those); inside it the order stays CodeMirror's. */
+.cm-editor {
+  isolation: isolate;
+}
 .cm-editor.cm-focused {
   outline: none;
 }
@@ -127,14 +137,16 @@
   position: relative;
   flex: none;
 }
-.mdr-toolbar__btn:hover:not(:disabled) {
+.mdr-toolbar__btn:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--mdr-bg-hover);
 }
 .mdr-toolbar__btn:focus-visible {
   outline: 2px solid var(--mdr-accent);
   outline-offset: 1px;
 }
-.mdr-toolbar__btn:disabled {
+/* aria-disabled: A− / A+ at a size bound (toolbar.ts keeps them focusable; their click does nothing). */
+.mdr-toolbar__btn:disabled,
+.mdr-toolbar__btn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: default;
 }
@@ -172,6 +184,65 @@
   background: var(--mdr-border);
   align-self: center;
   flex: none;
+}
+/* A separator that starts a line of the wrapped toolbar (toolbar.ts markLineStarts decides from the layout,
+   once per resize of the header) is not drawn, and the rest of its line is drawn over its box: 15 px = the
+   separator's 1 px and 2 × 6 px margins plus one 2 px gap. Neither changes the layout, so the decision never
+   undoes itself (taking the box away could let the tail fit back on the line above). */
+.mdr-toolbar__sep.is-line-start {
+  visibility: hidden;
+}
+.mdr-toolbar .is-pulled {
+  transform: translateX(-15px);
+}
+/* One that ends a line (its next item starts the line below) is not drawn either. Nothing moves: its box is only a
+   gap after the line's last button, and it stays, so the line break stays where it is. */
+.mdr-toolbar__sep.is-line-end {
+  visibility: hidden;
+}
+/* The tail after 导出 HTML (separator, 字号 group, 设置) wraps as ONE unit: no gear alone next to the file
+   name; when it starts a line, its separator is not drawn (above). The gap repeats the toolbar's own. */
+.mdr-toolbar__tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.mdr-toolbar__group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+/* This window's font size between A− and A+. It reads as a label until the window differs from the
+   Settings size (.is-modified): only then is a click (back to that size) worth offering. */
+.mdr-toolbar__value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 26px;
+  height: 28px;
+  margin: 0;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mdr-fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  flex: none;
+}
+.mdr-toolbar__value.is-modified {
+  color: var(--mdr-accent-text);
+  cursor: pointer;
+}
+.mdr-toolbar__value.is-modified:hover {
+  background: var(--mdr-bg-hover);
+}
+.mdr-toolbar__value:focus-visible {
+  outline: 2px solid var(--mdr-accent);
+  outline-offset: 1px;
 }
 
 /* ---------------------------------------------------------------- command palette */

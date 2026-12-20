@@ -1,0 +1,42 @@
+/* src/styles/tooltip.css — the top bar's tooltip (CONTRACT §12.5), one div.mdr-tooltip that
+   src/app/tooltip.ts creates in .mdr-overlay and places with a transform. The elevated surface of the
+   app's other floating surfaces (palette, recent-files menu, toasts) in both themes: an inverted block
+   over the dark chrome was measured glaring. Tokens only. */
+.mdr-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  /* Above the command palette (1000) inside the overlay's stacking context. */
+  z-index: 1100;
+  box-sizing: border-box;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px 8px;
+  border: 1px solid var(--mdr-border);
+  border-radius: 6px;
+  background: var(--mdr-bg-elevated);
+  color: var(--mdr-fg);
+  box-shadow: var(--mdr-shadow);
+  font: 12px/1.4 var(--mdr-font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+/* (0,2,0) beats `.mdr-overlay > * { pointer-events: auto }` of layout.css. A tip that took the pointer
+   where it covers line 2 of a wrapped toolbar would hide itself and come back in a loop. */
+.mdr-overlay > .mdr-tooltip {
+  pointer-events: none;
+}
+.mdr-tooltip.is-visible {
+  opacity: 1;
+}
+.mdr-tooltip__key {
+  margin-left: 8px;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mdr-tooltip {
+    transition: none;
+  }
+}

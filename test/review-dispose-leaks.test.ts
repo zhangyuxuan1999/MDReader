@@ -56,12 +56,13 @@ describe('review: listeners that outlive their owner', () => {
     document.body.appendChild(header);
     const toolbar = createToolbar(header, registry);
     const btn = header.querySelector<HTMLButtonElement>('button[data-cmd="file.save"]')!;
-    const before = btn.title;
+    const before = btn.getAttribute('aria-label');
+    expect(before).toBe('保存');
 
     disposeToolbar(toolbar);   // App.dispose() releases the subscription and removes the buttons
     header.remove();
     registry.register({ id: 'file.save', title: '保存X', scope: 'global', run() {} });
-    const after = btn.title;
+    const after = btn.getAttribute('aria-label');
     expect(after).toBe(before);   // the detached toolbar is no longer driven by the registry
     expect(header.querySelector('button[data-cmd="file.save"]')).toBeNull();
   });

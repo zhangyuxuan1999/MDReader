@@ -202,7 +202,8 @@ await step('Toolbar heading buttons H1/H2/H3', async () => {
 await step('All toolbar buttons have titles, icons and are enabled', async () => {
   const info = await page.evaluate(() =>
     [...document.querySelectorAll('.mdr-toolbar__btn')].map((b) => ({
-      cmd: b.dataset.cmd, title: b.title, disabled: b.disabled, hasSvg: !!b.querySelector('svg'),
+      // The toolbar has no native title since CONTRACT §12.4; aria-label holds the same text.
+      cmd: b.dataset.cmd, title: b.getAttribute('aria-label'), disabled: b.disabled, hasSvg: !!b.querySelector('svg'),
       w: b.getBoundingClientRect().width, h: b.getBoundingClientRect().height,
     })),
   );

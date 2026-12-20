@@ -73,8 +73,9 @@ const openQueue = createOpenFileQueue((p) => {
   return true;
 });
 
-/** Menu commands that make sense with no window at all: they bring one up (CONTRACT §10a). */
-const WINDOWLESS_COMMANDS = new Set(['file.new', 'file.open']);
+/** Menu commands that make sense with no window at all: they bring one up (CONTRACT §10a). 打开… then runs
+ *  its picker in the new window and 设置… opens its panel there (CONTRACT §12.7). */
+const WINDOWLESS_COMMANDS = new Set(['file.new', 'file.open', 'view.settings']);
 /** Commands chosen while the renderer could not take them (window loading, reloading after a crash,
  *  or — for WINDOWLESS_COMMANDS — no window yet); sent right after the queued documents. */
 let pendingCommands = [];
@@ -91,9 +92,9 @@ let menuTimer = null;
 /**
  * The application menu. Every command item has registerAccelerator:false because the renderer binds
  * the same keys (CONTRACT §10) — which means ⌘N / ⌘O did nothing at all with no window. With no
- * window the menu is rebuilt with those two accelerators registered; the next window gets the normal
- * menu back, so a key still fires exactly once. Deferred: the rebuild can be triggered from inside a
- * menu item's click handler.
+ * window the menu is rebuilt with the accelerators of WINDOWLESS_COMMANDS (⌘N, ⌘O, ⌘,) registered; the
+ * next window gets the normal menu back, so a key still fires exactly once. Deferred: the rebuild can be
+ * triggered from inside a menu item's click handler.
  */
 function installMenu(windowless) {
   menuWanted = windowless;
@@ -171,8 +172,8 @@ function dropCrashRestore() {
 /**
  * A menu item / its accelerator. Goes straight to the renderer when it has subscribed; while the
  * window is loading (or reloading after a crash) it waits for 'ready-for-files'. With no window,
- * 新建 brings up a window (which is a new untitled document) and 打开… brings one up and then runs
- * in it; every other command needs a document and is ignored, as before.
+ * 新建 brings up a window (which is a new untitled document), and 打开… / 设置… bring one up and then
+ * run in it; every other command needs a document and is ignored, as before.
  */
 function sendCommand(id) {
   if (typeof id !== 'string' || !id) return;
@@ -564,11 +565,11 @@ function createWindow() {
     closeAsked = false;
     quitting = false;
     documentState = { path: null, name: '未命名.md', dirty: false };
-    // They were meant for this window — except 新建 / 打开… chosen while it was closing (between
+    // They were meant for this window — except 新建 / 打开… / 设置… chosen while it was closing (between
     // 'close' and 'closed'): those asked for the window that reopens now and must run in it.
     pendingCommands = reopen ? pendingCommands.filter((id) => WINDOWLESS_COMMANDS.has(id)) : [];
     if (reopen && shellReady && !liveWindow()) createWindow();
-    else if (!liveWindow()) installMenu(true); // no window: ⌘N / ⌘O must still do something
+    else if (!liveWindow()) installMenu(true); // no window: ⌘N / ⌘O / ⌘, must still do something
   });
 
   loadRenderer(win);
@@ -603,6 +604,17 @@ if (!gotLock) {
   for (const p of pathsFromArgv(process.argv, process.cwd(), argvOpts)) queueOpenPath(p);
 
   app.on('before-quit', (e) => {
+    // FIRST, before anything below can hold the quit: write DOM storage to disk now (设置's default font
+    // size, the theme, the layout — CONTRACT §12.7) instead of trusting the lazy commit to happen before
+    // the process ends. Cheap and idempotent; it also covers a change made just before ⌘Q when the quit
+    // is then held for the unsaved-changes question. The session exists only once the app is ready.
+    if (app.isReady()) {
+      try {
+        session.defaultSession.flushStorageData();
+      } catch {
+        // best effort: quitting goes on either way
+      }
+    }
     quitting = true;
     if (allowClose || !documentState.dirty) return;
     if (!mainWindow || mainWindow.isDestroyed()) return;

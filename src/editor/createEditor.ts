@@ -1,7 +1,7 @@
 // src/editor/createEditor.ts — EditorApi over CodeMirror 6 (SPEC §7). Minimal extension list, one
 // updateListener that never touches the DOM, rAF-coalesced cursor/scroll notifications, and
 // scroll-position queries that only use CodeMirror's cached height map.
-import { Compartment, EditorState, MapMode, type ChangeSet, type Text } from '@codemirror/state';
+import { Compartment, EditorState, MapMode, type ChangeSet, type StateEffect, type Text } from '@codemirror/state';
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type ViewUpdate } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -76,6 +76,14 @@ const fullLanguage = markdown({ base: markdownLanguage, codeLanguages: languages
 const markdownOnly = markdown({ base: markdownLanguage, addKeymap: false });
 const languageExtension = (tier: LanguageTier) => (tier === 'full' ? fullLanguage : tier === 'markdown' ? markdownOnly : []);
 
+// Reading typography (CONTRACT §12.3). CodeMirror notices neither a change of the custom properties that set its
+// font nor a style change that leaves the scroller's box as it was, and view.requestMeasure() alone measures
+// nothing for a document shorter than the pane (.cm-content keeps min-height 100%: its height does not change).
+// A changed theme facet is the public trigger that makes the next measure re-read the line heights in every case,
+// so afterTypography() swaps the typography compartment between these two empty themes (each EditorView.theme()
+// call gets its own class, so every swap changes the facet).
+const TYPO_THEMES = [EditorView.theme({}), EditorView.theme({})] as const;
+
 /** Editors created by createEditor also expose dispose(); EditorApi (shared/types) is frozen. */
 export interface DisposableEditorApi extends EditorApi {
   dispose(): void;
@@ -83,6 +91,13 @@ export interface DisposableEditorApi extends EditorApi {
   languageTier(): LanguageTier;
   /** Whether the current document tripped the long-line guard (test/diagnostics only). */
   hasLongLine(): boolean;
+  /** CONTRACT §12.3, before the content font variables change: while the editor is visible and no snapshot is
+   *  pending, remembers the scroll position (view.scrollSnapshot(), read from the height map that is still right). */
+  beforeTypography(): void;
+  /** After they changed: makes CodeMirror re-measure for the new font and, when visible with a snapshot pending,
+   *  puts the snapshot in the same dispatch (applied inside that measure). Never a scroll effect while hidden;
+   *  document, selection, version and history are untouched. */
+  afterTypography(): void;
 }
 const disposers = new WeakMap<EditorApi, () => void>();
 
@@ -183,6 +198,11 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
   const themeComp = new Compartment();
   const keysComp = new Compartment();
   const langComp = new Compartment();
+  const typoComp = new Compartment();
+  /** Which of TYPO_THEMES the typography compartment holds (setDoc rebuilds it with the current one). */
+  let typoTheme: 0 | 1 = 0;
+  /** The scroll snapshot beforeTypography() took, until afterTypography() dispatches or drops it. */
+  let typoSnapshot: StateEffect<unknown> | null = null;
 
   // ---- rAF coalescing (one frame → at most one cursor and one scroll notification)
   let cursorFrame = 0;
@@ -268,6 +288,7 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
     keysComp.of(keymap.of(commandKeymap(registry))),
     wrapComp.of(wrapping() ? EditorView.lineWrapping : []),
     themeComp.of(cmTheme(dark)),
+    typoComp.of(TYPO_THEMES[typoTheme]),
     langComp.of(languageExtension(tier)),
     staticExtensions,
   ];
@@ -298,6 +319,7 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
       tier = next;
       longLine = nextLongLine;
       wrapOverride = false;
+      typoSnapshot = null;   // a position in the document being replaced
       view.setState(EditorState.create({ doc: text, extensions: extensions() }));
       version++;
       steps.length = 0;
@@ -329,6 +351,12 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
       // A display:none scroller reports scrollTop 0; answer with the last position measured while visible so a
       // caller that reads the hidden pane (mode switch, sync) does not see line 1.
       if (view.scrollDOM.clientHeight === 0 && lastTop) return { ...lastTop };
+      // CONTRACT §12.3: run CodeMirror's pending measure BEFORE reading scrollTop (lineBlockAtHeight → readMeasured).
+      // After a typography change (or a pane just shown) that measure rebuilds the height map for the new line heights
+      // and puts the scroll position back on the line being read, which moves scrollTop. Read before it, the old
+      // scrollTop was looked up in the new height map: one size step in 编辑, then a mode switch in the same task,
+      // landed 577 lines early on medium.md (9254 → 8677).
+      view.lineBlockAtHeight(0);
       const top = view.scrollDOM.scrollTop - view.documentPadding.top;
       const block = view.lineBlockAtHeight(top);
       const line = view.state.doc.lineAt(block.from).number;
@@ -342,6 +370,10 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
       const block = view.lineBlockAt(view.state.doc.line(n).from);
       const f = Math.min(1, Math.max(0, finite(fraction, 0)));
       view.scrollDOM.scrollTop = block.top + f * block.height + view.documentPadding.top;
+      // CodeMirror measures on a scroll event only once its IntersectionObserver has reported the editor in view. A
+      // scroll written in the first frames after 预览 → 编辑 / 分栏 was otherwise never measured: the right scrollTop
+      // with the lines drawn elsewhere (a blank band at the top), or the top line ~5 lines off after a busy task.
+      view.requestMeasure();
     },
     gotoLine(line: Line, col = 0) {
       const n = clampLine(line);
@@ -374,6 +406,22 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
     setVisible(on: boolean) {
       // Nothing to remember: a hidden pane needs no work, a shown one needs a re-measure.
       if (on) view.requestMeasure();
+    },
+    beforeTypography() {
+      // A display:none scroller has no position to keep; the first change of a burst keeps its snapshot.
+      if (disposed || typoSnapshot || view.scrollDOM.clientHeight === 0) return;
+      typoSnapshot = view.scrollSnapshot();
+    },
+    afterTypography() {
+      if (disposed) return;
+      typoTheme = typoTheme ? 0 : 1;
+      const effects: StateEffect<unknown>[] = [typoComp.reconfigure(TYPO_THEMES[typoTheme])];
+      // In the same dispatch, the snapshot is applied inside the re-measure it triggers: the first frame is already
+      // on the reading line (no blank frame, no measure-loop restarts near the document end). A scroll target makes
+      // CodeMirror measure even under display:none, so a hidden editor only re-measures when it is shown again.
+      if (typoSnapshot && view.scrollDOM.clientHeight > 0) effects.push(typoSnapshot);
+      typoSnapshot = null;
+      view.dispatch({ effects });
     },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,

@@ -1,16 +1,27 @@
-// src/editor/toolbar.ts — header buttons bound to registry commands (SPEC §7, CONTRACT §2).
-// Buttons are created once; titles/enabled state follow the registry via onChange.
+// src/editor/toolbar.ts — header buttons bound to registry commands (SPEC §7, CONTRACT §2, §12.4).
+// Buttons are created once; labels/enabled state follow the registry via onChange. There is no native
+// `title` anywhere in the bar: Chromium shows it about a second late (the user thought there were no
+// tooltips), so each command button carries data-tip / data-tip-key for the fast tooltip of
+// src/app/tooltip.ts, and aria-label keeps the combined text the title used to have.
 import type { CommandId, CreateToolbar, Mode, ResolvedTheme, ToolbarApi } from '../shared/types';
 import { formatShortcut } from '../shared/keys';
 import { T } from '../shared/i18n';
 
-type Item = CommandId | 'sep';
+/** 'font' = the 字号 group (A− / size / A+); 'tail' = the wrapper holding TAIL. */
+type Item = CommandId | 'sep' | 'font' | 'tail';
+
+/** What setToolbarFontSize shows: the window's effective size, the Settings size it returns to, the bounds. */
+export interface ToolbarFontSize { size: number; base: number; min: number; max: number }
 
 interface ToolbarExtras {
   /** Reflects the resolved theme on the theme button (icon + aria-pressed + is-active). */
   setTheme(t: ResolvedTheme): void;
   /** Pressed state of the 「预览可编辑」 toggle (CONTRACT §11). */
   setPreviewEdit(on: boolean): void;
+  /** The 字号 control: value, 已修改 mark, tip and the A− / A+ bounds (CONTRACT §12.4). */
+  setFontSize(s: ToolbarFontSize): void;
+  /** A key shown in one button's tip only (see setToolbarTipKey); null removes it. */
+  setTipKey(id: CommandId, shortcut: string | null): void;
   /** App's hook for editor-scope buttons (see setToolbarEditorRouter). */
   router: ((id: CommandId) => boolean) | null;
   /** Releases the registry subscription and removes every element the toolbar created. */
@@ -27,6 +38,21 @@ export function setToolbarTheme(toolbar: ToolbarApi, t: ResolvedTheme): void {
 /** Shows whether in-preview editing is on (aria-pressed + is-active on the pencil-on-page button). */
 export function setToolbarPreviewEdit(toolbar: ToolbarApi, on: boolean): void {
   extras.get(toolbar)?.setPreviewEdit(on);
+}
+
+/** Shows this window's font size in the 字号 group: the number, .is-modified while it differs from the
+ *  Settings size (`base`), and aria-disabled on A− / A+ at the bounds (no-op for an unknown toolbar). */
+export function setToolbarFontSize(toolbar: ToolbarApi, s: ToolbarFontSize): void {
+  extras.get(toolbar)?.setFontSize(s);
+}
+
+/** A key the button's command runs by in this build although the window binds none: the desktop's 新建 ⌘N, which only
+ *  the native menu's accelerator delivers (CONTRACT §12.4). Display only — data-tip-key shows it (formatted as the
+ *  registry's shortcuts are, `shortcut` in their notation: 'Mod-n'), while the registry gets no shortcut, no key is
+ *  bound, and aria-label stays the title alone, as 0.2.1's title was. A shortcut of the command's own (registry) wins;
+ *  null removes it (no-op for an unknown toolbar). */
+export function setToolbarTipKey(toolbar: ToolbarApi, id: CommandId, shortcut: string | null): void {
+  extras.get(toolbar)?.setTipKey(id, shortcut);
 }
 
 /** App can claim a click on an editor-scope button before it reaches CodeMirror: while a block is being
@@ -46,14 +72,32 @@ const LAYOUT: Item[] = [
   'file.new', 'file.open', 'file.save', 'sep',
   'edit.bold', 'edit.italic', 'edit.code', 'edit.link', 'edit.heading1', 'edit.heading2', 'edit.heading3', 'sep',
   'view.mode.edit', 'view.mode.split', 'view.mode.preview', 'view.togglePreviewEdit', 'sep',
-  'view.toggleToc', 'view.toggleTheme', 'view.palette', 'file.exportHtml',
+  'view.toggleToc', 'view.toggleTheme', 'view.palette', 'file.exportHtml', 'tail',
 ];
+/** Inside span.mdr-toolbar__tail, which wraps as one unit (flex none): a narrow window never leaves the
+ *  gear alone next to the file name, and when the tail starts a line its separator is not drawn
+ *  (markLineStarts). Last, so the 18 buttons above keep their places at every width. */
+const TAIL: Item[] = ['sep', 'font', 'view.settings'];
+/** Two items whose vertical centres are this far apart (px) sit on different lines (a line is 28 px tall). */
+const SAME_LINE = 8;
+
+/** zh-CN strings of the 字号 group (src/shared/i18n.ts is frozen). */
+const FONT_T = {
+  group: '字号',
+  atBase: (size: number) => `字号 ${size}（默认）`,
+  temporary: (size: number, base: number) => `当前窗口临时字号 ${size} · 点按恢复为 ${base}`,
+};
+/** Shown until App calls setToolbarFontSize: the default size of src/app/typography.ts (FONT_SIZE), not
+ *  modified. Written out rather than imported: the editor layer does not depend on the app layer. */
+const FONT_DEFAULT: ToolbarFontSize = { size: 16, base: 16, min: 12, max: 32 };
 
 const MODE_BUTTON: Record<Mode, CommandId> = { edit: 'view.mode.edit', split: 'view.mode.split', preview: 'view.mode.preview' };
 
 // The theme button shows which theme is active: sun in light, moon in dark (swapped by setTheme).
 const SUN_PATH = 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z M12 1v2 M12 21v2 M4.2 4.2l1.4 1.4 M18.4 18.4l1.4 1.4 M1 12h2 M21 12h2 M4.2 19.8l1.4-1.4 M18.4 5.6l1.4-1.4';
 const MOON_PATH = 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z';
+// Feather's "settings" gear, like the other stroked icons.
+const GEAR_PATH = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z';
 
 /** Fallback title (until the command is registered) and 16px icon body (24-unit viewBox, stroked). */
 const ICONS: Partial<Record<CommandId, { title: string; svg: string }>> = {
@@ -76,57 +120,169 @@ const ICONS: Partial<Record<CommandId, { title: string; svg: string }>> = {
   'view.toggleTheme': { title: T.toggleTheme, svg: p(SUN_PATH) },
   'view.palette': { title: T.palette, svg: p('M4 17l6-6-6-6 M12 19h8') },
   'file.exportHtml': { title: T.fileExportHtml, svg: p('M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3') },
+  // The macOS text-size pair: a small and a large bold "A" (titles here because src/shared/i18n.ts is frozen).
+  'view.fontSmaller': { title: '减小字号', svg: txt('A', 14, 17) },
+  'view.fontLarger': { title: '增大字号', svg: txt('A', 21, 19.5) },
+  'view.settings': { title: '设置…', svg: p(GEAR_PATH) },
 };
 
 function p(d: string): string {
   return `<path d="${d}"/>`;
 }
-function txt(s: string): string {
-  return `<text x="12" y="17" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor" stroke="none">${s}</text>`;
+function txt(s: string, size = 13, baseline = 17): string {
+  return `<text x="12" y="${baseline}" text-anchor="middle" font-size="${size}" font-weight="700" fill="currentColor" stroke="none">${s}</text>`;
 }
 
 export const createToolbar: CreateToolbar = (parent, registry) => {
   const doc = parent.ownerDocument;
   const buttons = new Map<CommandId, HTMLButtonElement>();
   const owned: HTMLElement[] = [];
+  const own = <E extends HTMLElement>(el: E): E => {
+    owned.push(el);
+    return el;
+  };
+  const span = (className: string): HTMLSpanElement => {
+    const el = own(doc.createElement('span'));
+    el.className = className;
+    return el;
+  };
 
-  for (const item of LAYOUT) {
-    if (item === 'sep') {
-      const sep = doc.createElement('span');
-      sep.className = 'mdr-toolbar__sep';
-      parent.appendChild(sep);
-      owned.push(sep);
-      continue;
-    }
-    const icon = ICONS[item]!;
-    const btn = doc.createElement('button');
+  const commandButton = (id: CommandId): HTMLButtonElement => {
+    const btn = own(doc.createElement('button'));
     btn.type = 'button';
     btn.className = 'mdr-toolbar__btn';
-    btn.dataset.cmd = item;
-    btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon.svg}</svg>`;
+    btn.dataset.cmd = id;
+    btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]!.svg}</svg>`;
     // Keep the editor's focus when clicking (so editor commands act on the live selection).
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
-      const cmd = registry.get(item);
-      if (cmd?.scope === 'editor' && extras.get(api)?.router?.(item)) return;
-      registry.run(item);
+      // A− / A+ at a bound: aria-disabled, never `disabled`, so keyboard focus stays on the button.
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+      const cmd = registry.get(id);
+      if (cmd?.scope === 'editor' && extras.get(api)?.router?.(id)) return;
+      registry.run(id);
       if (cmd?.scope === 'editor') focusEditor(doc);
     });
-    parent.appendChild(btn);
-    owned.push(btn);
-    buttons.set(item, btn);
-  }
+    buttons.set(id, btn);
+    return btn;
+  };
 
+  // The 字号 group: A−, this window's size, A+. The size is not a .mdr-toolbar__btn (refresh() must never
+  // overwrite its label); a click on it restores the Settings size, so it acts only while modified.
+  let font: ToolbarFontSize = FONT_DEFAULT;
+  let value: HTMLButtonElement | null = null;
+  const fontGroup = (): HTMLSpanElement => {
+    const group = span('mdr-toolbar__group mdr-toolbar__font');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', FONT_T.group);
+    const v = own(doc.createElement('button'));
+    v.type = 'button';
+    v.className = 'mdr-toolbar__value';
+    v.dataset.cmd = 'view.fontReset';
+    // Like the command buttons: a click never moves focus (no lost caret, no re-fire on Space, no ended
+    // preview-edit session).
+    v.addEventListener('mousedown', (e) => e.preventDefault());
+    v.addEventListener('click', () => {
+      if (font.size !== font.base) registry.run('view.fontReset');
+    });
+    value = v;
+    group.append(commandButton('view.fontSmaller'), v, commandButton('view.fontLarger'));
+    return group;
+  };
+  const showFontSize = (): void => {
+    const { size, base, min, max } = font;
+    const modified = size !== base;
+    if (value) {
+      const label = modified ? FONT_T.temporary(size, base) : FONT_T.atBase(size);
+      value.textContent = String(size);
+      value.classList.toggle('is-modified', modified);
+      value.dataset.tip = label;
+      value.setAttribute('aria-label', label);
+    }
+    atBound(buttons.get('view.fontSmaller'), size <= min);
+    atBound(buttons.get('view.fontLarger'), size >= max);
+  };
+
+  let tail = null as HTMLSpanElement | null;
+  const build = (items: readonly Item[], into: HTMLElement): void => {
+    for (const item of items) {
+      if (item === 'sep') into.appendChild(span('mdr-toolbar__sep'));
+      else if (item === 'font') into.appendChild(fontGroup());
+      else if (item === 'tail') {
+        tail = span('mdr-toolbar__tail');
+        into.appendChild(tail);
+        build(TAIL, tail);
+      } else into.appendChild(commandButton(item));
+    }
+  };
+  build(LAYOUT, parent);
+
+  /**
+   * A wrapped toolbar never starts or ends a line with a separator: the tail's leads line 2 at about 635–770 px, the
+   * third separator leads it at about 490–505 px and ends line 1 at about 507–538 px (the 目录 button then starts
+   * line 2). Decided from the layout once per resize of the header (ResizeObserver; nothing per frame), and drawn
+   * without changing the layout: the separator keeps its box (visibility hidden, editor.css); at a line start the rest
+   * of its line is drawn over that box (a transform), at a line end the box is only a gap after the line's last button.
+   * So the decision cannot undo itself — taking the box away would let the tail (or the button after a line-end
+   * separator) fit back on the line above, show the separator again, and flip with every frame.
+   */
+  const markLineStarts = (): void => {
+    const kids = Array.from(parent.children) as HTMLElement[];
+    // Reads first (a ResizeObserver runs after layout: nothing is forced), writes after.
+    const mid = kids.map((k) => k.offsetTop + k.offsetHeight / 2);
+    const hidden = new Set<Element>();
+    const ends = new Set<Element>();
+    const pulled = new Set<Element>();
+    for (let i = 1; i < kids.length; i++) {
+      if (Math.abs(mid[i] - mid[i - 1]) <= SAME_LINE) continue; // kids[i] does not start a line
+      const k = kids[i];
+      // The item before it ends the line above: a separator there has its next item on the line below. Not drawn
+      // either; nothing moves (the separators of the loop are never adjacent, and the tail's own never ends a line —
+      // the tail wraps as one unit).
+      if (kids[i - 1].classList.contains('mdr-toolbar__sep')) ends.add(kids[i - 1]);
+      if (k.classList.contains('mdr-toolbar__tail')) {
+        // The tail leads: its own separator goes, the whole tail moves over its box.
+        const sep = k.firstElementChild;
+        if (sep?.classList.contains('mdr-toolbar__sep')) {
+          hidden.add(sep);
+          pulled.add(k);
+        }
+      } else if (k.classList.contains('mdr-toolbar__sep')) {
+        hidden.add(k);
+        // The rest of the line moves over it.
+        for (let j = i + 1; j < kids.length && Math.abs(mid[j] - mid[i]) <= SAME_LINE; j++) pulled.add(kids[j]);
+      }
+    }
+    // Only our own elements are marked: the file chip (App's, right-aligned by its auto margin) stays put.
+    for (const el of owned) {
+      el.classList.toggle('is-line-start', hidden.has(el));
+      el.classList.toggle('is-line-end', ends.has(el));
+      el.classList.toggle('is-pulled', pulled.has(el));
+    }
+  };
+  // The header's size changes with every change of the lines; the tail is watched too because a wider 字号 number
+  // could move it to the next line while the chip leaves that line, at the same header size.
+  const lineWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(markLineStarts) : null;
+  lineWatch?.observe(parent);
+  if (tail) lineWatch?.observe(tail);
+
+  /** setToolbarTipKey's keys, formatted. */
+  const tipKeys = new Map<CommandId, string>();
   const refresh = (): void => {
     for (const [id, btn] of buttons) {
       const cmd = registry.get(id);
-      const title = cmd ? cmd.title + (cmd.shortcut ? ` (${formatShortcut(cmd.shortcut)})` : '') : ICONS[id]!.title;
-      btn.title = title;
-      btn.setAttribute('aria-label', title);
+      const title = cmd ? cmd.title : ICONS[id]!.title;
+      const key = cmd?.shortcut ? formatShortcut(cmd.shortcut) : '';
+      const tipKey = key || tipKeys.get(id) || '';
+      btn.dataset.tip = title;
+      if (tipKey) btn.dataset.tipKey = tipKey;
+      else delete btn.dataset.tipKey;
+      btn.setAttribute('aria-label', key ? `${title} (${key})` : title);
       btn.disabled = !cmd || cmd.enabled?.() === false;
     }
   };
   refresh();
+  showFontSize();
   const offRegistry = registry.onChange(refresh);
 
   // Every accessor tolerates a disposed toolbar (buttons map emptied) so a late App callback is a no-op.
@@ -161,15 +317,36 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
       btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${p(dark ? MOON_PATH : SUN_PATH)}</svg>`;
       setActive('view.toggleTheme', dark);
     },
+    setFontSize(s) {
+      if (!value) return;
+      font = { size: s.size, base: s.base, min: s.min, max: s.max };
+      showFontSize();
+    },
+    setTipKey(id, shortcut) {
+      if (!buttons.has(id)) return;
+      if (shortcut) tipKeys.set(id, formatShortcut(shortcut));
+      else tipKeys.delete(id);
+      refresh();
+    },
     dispose() {
       offRegistry();
+      lineWatch?.disconnect();
       for (const el of owned) el.remove();
       owned.length = 0;
       buttons.clear();
+      value = null;
     },
   });
   return api;
 };
+
+/** aria-disabled (styled like :disabled in editor.css) marks A− / A+ at a bound; `disabled` stays the
+ *  registry's (refresh), and would drop the keyboard focus of the button the user just pressed. */
+function atBound(btn: HTMLButtonElement | undefined, on: boolean): void {
+  if (!btn) return;
+  if (on) btn.setAttribute('aria-disabled', 'true');
+  else btn.removeAttribute('aria-disabled');
+}
 
 /** Focuses the CodeMirror content unless focus is already inside the editor. */
 function focusEditor(doc: Document): void {

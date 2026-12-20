@@ -581,7 +581,7 @@ describe('createApp wiring', () => {
     expect(btn.previousElementSibling?.getAttribute('data-cmd')).toBe('view.mode.preview');
     const cmd = a.registry.get('view.togglePreviewEdit')!;
     expect(cmd).toMatchObject({ title: '预览可编辑（实验性）', shortcut: 'Mod-Shift-e', scope: 'global' });
-    expect(btn.title.startsWith('预览可编辑（实验性） (')).toBe(true);
+    expect(btn.getAttribute('aria-label')!.startsWith('预览可编辑（实验性） (')).toBe(true);
   });
 
   it('预览可编辑 is OFF by default for a user (no test hooks: production build without ?perf=1)', async () => {
@@ -594,7 +594,7 @@ describe('createApp wiring', () => {
       expect(hoisted.preview!.editable).toBe(false);
       const btn = toolbarBtn('view.togglePreviewEdit');
       expect(btn.getAttribute('aria-pressed')).toBe('false');
-      expect(btn.title.startsWith('预览可编辑（实验性） (')).toBe(true);
+      expect(btn.getAttribute('aria-label')!.startsWith('预览可编辑（实验性） (')).toBe(true);
       expect(localStorage.getItem(LS_PREVIEW_EDIT)).toBeNull();
       const shown: string[] = [];
       const seen: boolean[] = [];

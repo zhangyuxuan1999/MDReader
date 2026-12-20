@@ -322,7 +322,9 @@ await step('Viewport resize keeps layout sane (no horizontal overflow, panes fil
     out.push(`${w}x${h}: ${JSON.stringify(m)}`);
     expect(m.sw <= m.cw && m.sh <= m.ch, `overflow at ${w}x${h}: ${JSON.stringify(m)}`);
     expect(m.ed[0] > 100 && m.pv[0] > 100 && m.ed[1] > 100, `panes too small at ${w}x${h}: ${JSON.stringify(m)}`);
-    expect(m.tb < 60, `toolbar wrapped/tall at ${w}x${h}: ${m.tb}px`);
+    // Since the font-size group and 设置 (CONTRACT §12.4) the wrapped toolbar is 65 px tall below about 770 px wide
+    // (0.2.1: below about 635 px), so 640x480 gives 65 px; three lines (89 px) still fail.
+    expect(m.tb < 66, `toolbar wrapped/tall at ${w}x${h}: ${m.tb}px`);
     if (w <= 900) expect(!m.tocVisible, `toc should collapse at ${w}px`);
   }
   return out.join('\n    ');

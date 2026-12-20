@@ -16,7 +16,7 @@ const BASE = 'http://localhost:5203/';
   await sleep(600);
 
   await step('[legacy] toolbar save button is labelled 下载', async () => {
-    const t = await page.evaluate(() => document.querySelector('.mdr-toolbar__btn[data-cmd="file.save"]')?.title);
+    const t = await page.evaluate(() => document.querySelector('.mdr-toolbar__btn[data-cmd="file.save"]')?.getAttribute('aria-label'));
     expect(/下载/.test(t ?? ''), `title=${JSON.stringify(t)} (SPEC §8: legacy backend shows 下载)`);
     return t;
   });

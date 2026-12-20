@@ -74,7 +74,7 @@ await step('Dragging non-file data (text) does not highlight', async () => {
 
 // ---------------------------------------------------------------- legacy save (download)
 await step('Legacy backend: save button is titled 下载; Mod-s downloads the file, clears dirty', async () => {
-  const title = await page.evaluate(() => document.querySelector('[data-cmd="file.save"]').title);
+  const title = await page.evaluate(() => document.querySelector('[data-cmd="file.save"]').getAttribute('aria-label') ?? '');
   expect(title.startsWith('下载'), `save title "${title}"`);
   await page.click('.cm-content');
   await page.keyboard.press('End');

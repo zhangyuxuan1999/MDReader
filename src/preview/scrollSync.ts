@@ -1,6 +1,6 @@
 // src/preview/scrollSync.ts — editor ⇄ preview scroll synchronisation (SPEC §6). Master election by
 // user input, echo guard via suppressUntil, one settle pass per follow, cursor-follow while typing.
-import { SYNC_SUPPRESS_MS, type CreateScrollSync, type Line } from '../shared/types';
+import { SYNC_SUPPRESS_MS, type CreateScrollSync, type Line, type ScrollSyncApi } from '../shared/types';
 
 type Pane = 'editor' | 'preview';
 const MASTER_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown', 'focusin'] as const;
@@ -23,7 +23,10 @@ const MOVED_LINES = 30;
 /** Line number past the end of any document the app can hold, used to ask the preview for its last block. */
 const LAST_LINE = 0x7fffffff;
 
-export const createScrollSync: CreateScrollSync = (editor, preview, bus) => {
+/** The frozen ScrollSyncApi plus `master()`, the pane whose position the other one follows now — the last syncNow or
+ *  the pane the user last scrolled or touched. App no longer reads it since the review fix round (CONTRACT §12.3: in
+ *  分栏 a size change captures and restores both panes); it stays for its unit test (test/fs-preview-relayout.test.ts). */
+export const createScrollSync = ((editor, preview, bus): ScrollSyncApi & { master(): Pane } => {
   let enabled = false;
   let master: Pane = 'editor';
   const suppressUntil = { editor: 0, preview: 0 };
@@ -184,6 +187,7 @@ export const createScrollSync: CreateScrollSync = (editor, preview, bus) => {
       master = from;
       if (from === 'editor') followPreview(); else followEditor();
     },
+    master: () => master,
     dispose() {
       for (const ev of MASTER_EVENTS) {
         scrollDOM.removeEventListener(ev, electEditor, { capture: true });
@@ -193,4 +197,4 @@ export const createScrollSync: CreateScrollSync = (editor, preview, bus) => {
       cancelSettle();
     },
   };
-};
+}) satisfies CreateScrollSync;

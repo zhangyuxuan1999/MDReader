@@ -3,9 +3,15 @@
 // on heading / quote / code / table / nested list with the real (percent-encoded) anchor href;
 // (c) palette focus return + hover; (d) theme button state; (e) external link attrs.
 // Run: node bench/verify/ux/13-recent-altclick.mjs
+// Screenshots go to $MDR_UX_SHOTS, by default a directory under the system temp dir (fix round 4b: they were written
+// into the main checkout's tracked bench/verify/ux/shots).
+import { mkdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { launch, open, loadText, cursor, lineText, step, expect, check, finish, sleep, getFailures } from './lib.mjs';
 
-const OUT = '/Users/zyx/LocalDocuments/MDReader/bench/verify/ux/shots';
+const OUT = process.env.MDR_UX_SHOTS || path.join(os.tmpdir(), 'mdreader-ux-shots');
+mkdirSync(OUT, { recursive: true });
 const { browser, context, page, errors } = await launch();
 await context.addInitScript(() => { delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
 await open(page, '?mode=split');
@@ -88,18 +94,55 @@ await step('Alt+click on heading / quote / code / table row / nested list item m
 });
 
 // ---------------------------------------------------------------- palette focus return / hover
+// Fix round 4b. The dev server turns preview editing on (its test hooks are installed), so the click on the preview starts
+// a preview-edit session and the focus before ⇧⌘P is the session's block. The palette's opening ends the session (a
+// timer after the block's focusout), and Escape then leaves the focus on body with the session not resumed (CONTRACT
+// §12.6 (c)). The step waits until the session has started and until it has ended before Escape: pressed at once,
+// Escape could close the palette before the session ended, and the block took the focus back with the session still on
+// (the race round 4 found; 0.2.1 does the same). Then the same from the preview with no session (preview editing
+// switched off with its toolbar button, then back on): the focus was on body before open and stays there (§12.6 (a));
+// 0.2.1 gave the editor the focus there.
+const focusAt = () => page.evaluate(() => {
+  const a = document.activeElement;
+  return {
+    at: a === document.body ? 'BODY' : `${a?.tagName}.${a?.className}`,
+    body: a === document.body,
+    editing: !!document.querySelector('.md-block.is-editing'),
+    palette: !document.querySelector('.mdr-palette')?.hidden,
+  };
+});
 await step('Palette opened via toolbar button (focus on button) → Esc returns focus somewhere useful', async () => {
   await page.click('.mdr-preview', { position: { x: 300, y: 300 } });
-  const before = await page.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className);
+  const started = await page.waitForFunction(() => !!document.activeElement?.matches?.('section.md-block.is-editing'), null, { timeout: 3000 }).then(() => true, () => false);
+  const before = await focusAt();
+  expect(started, `the click on the preview started no preview-edit session (focus ${before.at})`);
+  await page.keyboard.press('Meta+Shift+p');
+  await page.waitForSelector('.mdr-palette:not([hidden])');
+  const ended = await page.waitForFunction(() => !document.querySelector('.md-block.is-editing'), null, { timeout: 3000 }).then(() => true, () => false);
+  expect(ended, 'the preview-edit session did not end when the palette took the focus');
+  await page.keyboard.press('Escape');
+  await sleep(50);
+  const after = await focusAt();
+  check('Esc from a palette opened from a preview-edit session block leaves the focus on body, the session not resumed (CONTRACT §12.6 (c))',
+    after.body && !after.editing && !after.palette, `before ${before.at} → after ${JSON.stringify(after)}`);
+  // No session: preview editing off through the app's own toggle, then back on.
+  const toggle = '.mdr-toolbar [data-cmd="view.togglePreviewEdit"]';
+  const pressed = (v) => page.waitForFunction(([sel, want]) => document.querySelector(sel)?.getAttribute('aria-pressed') === want, [toggle, v], { timeout: 4000 });
+  await page.click(toggle);
+  await pressed('false');
+  await page.click('.mdr-preview', { position: { x: 300, y: 300 } });
+  await sleep(150);
+  const before2 = await focusAt();
   await page.keyboard.press('Meta+Shift+p');
   await page.waitForSelector('.mdr-palette:not([hidden])');
   await page.keyboard.press('Escape');
   await sleep(50);
-  const after = await page.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className);
-  const inEditor = await page.evaluate(() => !!document.activeElement?.closest('.cm-editor'));
-  check('Esc from a palette opened with focus on the preview (body) returns focus to the editor', inEditor, `before ${before} → after ${after}`);
-  // subsequent Mod-b should hit the editor now if focus went there
-  return `before ${before} → after ${after}`;
+  const after2 = await focusAt();
+  await page.click(toggle);
+  await pressed('true');
+  check('Esc from a palette opened from the preview with no session (preview editing off) leaves the focus on body (CONTRACT §12.6 (a); 0.2.1 focused the editor)',
+    before2.body && !before2.editing && after2.body && !after2.palette, `before ${before2.at} → after ${JSON.stringify(after2)}`);
+  return `session: before ${before.at} → after ${after.at}; no session: before ${before2.at} → after ${after2.at}`;
 });
 await step('Palette: hovering an item makes it the active target (mouse + keyboard consistency)', async () => {
   await page.evaluate(() => window.__mdr.app.editor.view.focus());
@@ -117,10 +160,10 @@ await step('Palette: hovering an item makes it the active target (mouse + keyboa
 
 // ---------------------------------------------------------------- theme button reflects state
 await step('Theme toolbar button reflects the current theme (aria-pressed / icon change)', async () => {
-  const before = await page.evaluate(() => { const b = document.querySelector('[data-cmd="view.toggleTheme"]'); return { pressed: b.getAttribute('aria-pressed'), title: b.title, svg: b.querySelector('svg')?.outerHTML.length }; });
+  const before = await page.evaluate(() => { const b = document.querySelector('[data-cmd="view.toggleTheme"]'); return { pressed: b.getAttribute('aria-pressed'), title: b.getAttribute('aria-label'), svg: b.querySelector('svg')?.outerHTML.length }; });
   await page.click('[data-cmd="view.toggleTheme"]');
   await sleep(60);
-  const after = await page.evaluate(() => { const b = document.querySelector('[data-cmd="view.toggleTheme"]'); return { pressed: b.getAttribute('aria-pressed'), title: b.title, svg: b.querySelector('svg')?.outerHTML.length, theme: document.documentElement.dataset.theme }; });
+  const after = await page.evaluate(() => { const b = document.querySelector('[data-cmd="view.toggleTheme"]'); return { pressed: b.getAttribute('aria-pressed'), title: b.getAttribute('aria-label'), svg: b.querySelector('svg')?.outerHTML.length, theme: document.documentElement.dataset.theme }; });
   await page.click('[data-cmd="view.toggleTheme"]');
   check('Theme button changes state (aria-pressed or icon) when theme flips', before.pressed !== after.pressed || before.svg !== after.svg, `before ${JSON.stringify(before)} after ${JSON.stringify(after)}`);
   return `${JSON.stringify(before)} → ${JSON.stringify(after)}`;

@@ -8,10 +8,12 @@ import type { Extension } from '@codemirror/state';
 
 const spec = {
   '&': { backgroundColor: 'var(--mdr-bg)', color: 'var(--mdr-fg)' },
+  // Reading typography (CONTRACT §12.1): the editor text is the preview size minus 1px (15px by default);
+  // the line numbers inherit its size and line height so they stay row-aligned, but not its family (below).
   '.cm-scroller': {
-    fontFamily: 'var(--mdr-font-sans)',
-    fontSize: 'var(--mdr-font-size)',
-    lineHeight: 'var(--mdr-line-height)',
+    fontFamily: 'var(--mdr-content-font)',
+    fontSize: 'calc(var(--mdr-content-font-size) - 1px)',
+    lineHeight: 'var(--mdr-content-line-height)',
   },
   '.cm-content': { caretColor: 'var(--mdr-fg)', padding: '12px 0' },
   '.cm-line': { padding: '0 16px 0 8px' },
@@ -20,7 +22,9 @@ const spec = {
     color: 'var(--mdr-fg-muted)',
     borderRight: '1px solid var(--mdr-border)',
   },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '36px' },
+  // The UI family: the 宋体 / 楷体 stacks start with Georgia, whose old-style figures made the numbers bob up and down
+  // from row to row. At the defaults the content font is this same family, so nothing changes there.
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '36px', fontFamily: 'var(--mdr-font-sans)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--mdr-active-line)', color: 'var(--mdr-fg)' },
   '.cm-activeLine': { backgroundColor: 'var(--mdr-active-line)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--mdr-fg)', borderLeftWidth: '2px' },
@@ -66,7 +70,7 @@ export const mdHighlightStyle = HighlightStyle.define([
   { tag: t.url, color: 'var(--mdr-link)' },
   {
     tag: t.monospace,
-    fontFamily: 'var(--mdr-font-mono)',
+    fontFamily: 'var(--mdr-content-font-mono)',
     fontSize: '0.92em',
     color: 'var(--mdr-code-fg)',
     backgroundColor: 'var(--mdr-code-bg)',

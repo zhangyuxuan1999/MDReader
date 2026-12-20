@@ -81,9 +81,12 @@ for (const k of ['Meta+f', 'Meta+b', 'Meta+Shift+x', 'Meta+Alt+g', 'Meta+1', 'Me
 C['palette-list'] = async (page) => {
   await page.keyboard.press('Meta+Shift+p'); await sleep(400);
   const items = await page.evaluate(() => [...document.querySelectorAll('.mdr-palette li, .mdr-palette [role="option"]')].map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
-  return { items: items.filter((x) => !/预览可编辑/.test(x)), n: items.length };
+  // Not the commands new in CONTRACT §12 (设置… and the three font-size ones), as in toolbar-list and cmds-*; n counts the
+  // kept items (it used to count before the 预览可编辑 filter, a known DIFF against 0.1.1).
+  const kept = items.filter((x) => !/预览可编辑|^(设置…|增大字号|减小字号|恢复默认字号)/.test(x));
+  return { items: kept, n: kept.length };
 };
-C['toolbar-list'] = async (page) => ({ btns: await page.evaluate(() => [...document.querySelectorAll('.mdr-toolbar button, .mdr-toolbar [role="button"]')].map((b) => (b.dataset.cmd || '') + '|' + (b.title || b.textContent.trim()) + '|' + (b.getAttribute('aria-pressed') ?? '')).filter((x) => !/togglePreviewEdit/.test(x))) });
+C['toolbar-list'] = async (page) => ({ btns: await page.evaluate(() => [...document.querySelectorAll('.mdr-toolbar button, .mdr-toolbar [role="button"]')].map((b) => (b.dataset.cmd || '') + '|' + (b.title || b.getAttribute('aria-label') || b.dataset.tip || b.textContent.trim()) + '|' + (b.getAttribute('aria-pressed') ?? '')).filter((x) => !/togglePreviewEdit|^view\.(font|settings)/.test(x))) });
 for (const cmd of ['view.cycleMode', 'view.toggleToc', 'view.toggleTheme', 'view.mode.edit', 'view.mode.preview', 'view.mode.split', 'file.exportHtml']) {
   C[`toolbar-click-${cmd}`] = async (page) => {
     await load(page, MED);
@@ -204,7 +207,9 @@ for (const from of ['editor', 'preview']) {
   for (const half of [0, 1]) {
     C[`cmds-${from}-${half}`] = async (page) => {
       await page.evaluate(() => { window.showSaveFilePicker = async () => { throw new DOMException('x', 'AbortError'); }; window.showOpenFilePicker = async () => { throw new DOMException('x', 'AbortError'); }; });
-      const ids = (await page.evaluate(() => window.__mdr.app.registry.list().map((c) => c.id))).filter((id) => !/togglePreviewEdit|file\.new|file\.open|exportHtml|mountAll/.test(id)).sort();
+      // Not view.font* / view.settings (new, CONTRACT §12): this window's size offset (sessionStorage) survives loadText and would skew every later
+      // observation (CONTRACT §12.9).
+      const ids = (await page.evaluate(() => window.__mdr.app.registry.list().map((c) => c.id))).filter((id) => !/togglePreviewEdit|file\.new|file\.open|exportHtml|mountAll/.test(id) && !/^view\.(font|settings)/.test(id)).sort();
       const mine = ids.filter((_, i) => i % 2 === half);
       const out = {};
       for (const id of mine) {

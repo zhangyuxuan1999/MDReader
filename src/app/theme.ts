@@ -1,5 +1,6 @@
 // src/app/theme.ts — theme preference (LS_THEME) resolved against prefers-color-scheme and applied
-// as <html data-theme>. index.html applies the same rule inline before first paint.
+// as <html data-theme>. public/theme-boot.js (a render-blocking classic script that index.html loads: the
+// desktop CSP allows no inline script) applies the same rule before first paint; keep the two in sync.
 import { LS_THEME, type ResolvedTheme, type ThemeApi, type ThemePref } from '../shared/types';
 
 const PREFS: ReadonlySet<string> = new Set<ThemePref>(['system', 'light', 'dark']);
@@ -7,7 +8,7 @@ const PREFS: ReadonlySet<string> = new Set<ThemePref>(['system', 'light', 'dark'
 /** ThemeApi (shared/types) is frozen, so the teardown hook lives in a side table keyed by the instance. */
 const extras = new WeakMap<ThemeApi, { dispose(): void }>();
 
-/** Releases the matchMedia subscription and drops every onChange handler (no-op for an unknown theme). */
+/** Releases the matchMedia and storage subscriptions and drops every onChange handler (no-op for an unknown theme). */
 export function disposeTheme(theme: ThemeApi): void {
   extras.get(theme)?.dispose();
 }
@@ -49,6 +50,14 @@ export function createTheme(): ThemeApi {
   apply();
   const onMq = (): void => apply();
   mq?.addEventListener?.('change', onMq);
+  // Another tab or window of this origin chose a theme (设置, ⇧⌘L) or cleared the storage (key null). Follow
+  // what is stored now, without writing it back: that tab stored it already, and a write here would echo.
+  const onStorage = (e: StorageEvent): void => {
+    if (e.key !== null && e.key !== LS_THEME) return;
+    pref = readPref();
+    apply();
+  };
+  window.addEventListener('storage', onStorage);
 
   const api: ThemeApi = {
     get: () => pref,
@@ -68,6 +77,7 @@ export function createTheme(): ThemeApi {
   extras.set(api, {
     dispose() {
       mq?.removeEventListener?.('change', onMq);
+      window.removeEventListener('storage', onStorage);
       listeners.clear();
     },
   });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
-import { createPalette, disposePalette, filterCommands, fuzzyScore } from '../src/editor/palette';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPalette, disposePalette, filterCommands, fuzzyScore, setPaletteFocusFallback } from '../src/editor/palette';
 import { createToolbar, disposeToolbar, setToolbarTheme } from '../src/editor/toolbar';
 import { createFakeRegistry } from './editor.helpers';
 import type { Command } from '../src/shared/types';
@@ -88,9 +88,8 @@ describe('createPalette', () => {
     expect(registry.ran).toEqual(['edit.bold']);
   });
 
-  it('falls back to the editor when the previous focus was the body (e.g. the preview was clicked)', () => {
-    const { palette, root, editorFocus } = setup();
-    // A CodeMirror-shaped focus target, and focus on <body> as after a click in the preview.
+  /** A CodeMirror-shaped focus target (the editor's fallback). */
+  const cmContent = (): HTMLElement => {
     const cm = document.createElement('div');
     cm.className = 'cm-editor';
     const content = document.createElement('div');
@@ -98,13 +97,246 @@ describe('createPalette', () => {
     content.tabIndex = 0;
     cm.appendChild(content);
     document.body.appendChild(cm);
+    return content;
+  };
+  const press = (el: Element, k: string): void => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  };
+
+  it('leaves the focus on <body> when it was there before open (the preview was clicked): Space keeps paging it', () => {
+    const { palette, input, items, registry, editorFocus } = setup();
+    const content = cmContent();
+    // Closed by Escape, by the backdrop, by close(), by a global command: the editor never takes the keyboard.
+    const ways: Array<[string, () => void]> = [
+      ['Escape', () => press(input, 'Escape')],
+      ['the backdrop', () => {
+        const root = input.closest<HTMLElement>('.mdr-palette')!;
+        root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      }],
+      ['close()', () => palette.close()],
+      ['a global command (Enter)', () => press(input, 'Enter')], // 保存 is the first item
+      ['a global command (click)', () => items()[0].dispatchEvent(new MouseEvent('click', { bubbles: true }))],
+    ];
+    for (const [way, close] of ways) {
+      (document.activeElement as HTMLElement).blur();
+      expect(document.activeElement, way).toBe(document.body);
+      palette.open();
+      expect(document.activeElement, way).toBe(input);
+      close();
+      expect(palette.isOpen(), way).toBe(false);
+      // Hidden, the input would keep the focus in jsdom (and until the next style update in a browser): blurred.
+      expect(document.activeElement, way).toBe(document.body);
+    }
+    expect(registry.ran).toEqual(['file.save', 'file.save']);
+    expect(document.activeElement).not.toBe(content);
+    expect(editorFocus.isConnected).toBe(true);
+  });
+
+  it('an editor command chosen while <body> had the focus focuses the editor first, as before', () => {
+    const { palette, input, items, registry, editorFocus } = setup();
+    const content = cmContent();
+    let focusedWhenRun: Element | null = null;
+    registry.register({ id: 'edit.bold', title: '加粗', shortcut: 'Mod-b', scope: 'editor', run() { focusedWhenRun = document.activeElement; } });
     editorFocus.blur();
-    expect(document.activeElement).toBe(document.body);
+    palette.open();
+    input.value = '加粗';
+    input.dispatchEvent(new Event('input'));
+    expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.bold']);
+    press(input, 'Enter');
+    expect(palette.isOpen()).toBe(false);
+    expect(registry.ran).toEqual(['edit.bold']);
+    expect(focusedWhenRun).toBe(content);
+    expect(document.activeElement).toBe(content);
+  });
+
+  it('gives the focus back to the element focused before open, or to the editor when that element is gone', () => {
+    const { palette, input, editorFocus } = setup();
+    const content = cmContent();
+    palette.open();
+    press(input, 'Escape');
+    expect(document.activeElement).toBe(editorFocus);
 
     palette.open();
-    root.querySelector<HTMLInputElement>('.mdr-palette__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(palette.isOpen()).toBe(false);
+    editorFocus.remove(); // e.g. a preview-edit session committed meanwhile
+    press(input, 'Escape');
     expect(document.activeElement).toBe(content);
+  });
+
+  it('that element still in the document but no longer focusable (a session block, ended as the palette took the focus): the editor', () => {
+    const { palette, root, input, items, registry } = setup();
+    const content = cmContent();
+    let focusedWhenRun: Element | null = null;
+    registry.register({ id: 'edit.bold', title: '加粗', shortcut: 'Mod-b', scope: 'editor', run() { focusedWhenRun = document.activeElement; } });
+    const ways: Array<[string, () => void]> = [
+      ['Escape', () => press(input, 'Escape')],
+      ['the backdrop', () => root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))],
+      ['close()', () => palette.close()],
+      ['a global command (Enter)', () => press(input, 'Enter')], // 保存 is the first item
+      ['an editor command (加粗)', () => {
+        input.value = '加粗';
+        input.dispatchEvent(new Event('input'));
+        expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.bold']);
+        press(input, 'Enter');
+      }],
+    ];
+    const blocks = (): HTMLElement => {
+      const block = document.createElement('section');
+      block.setAttribute('contenteditable', 'true');
+      document.body.appendChild(block);
+      block.focus();
+      expect(document.activeElement).toBe(block);
+      return block;
+    };
+    for (const [way, close] of ways) {
+      const block = blocks();
+      palette.open();
+      // The session ends on its focusout and re-renders the block in place: still there, no longer editable.
+      block.removeAttribute('contenteditable');
+      close();
+      expect(palette.isOpen(), way).toBe(false);
+      expect(block.isConnected, way).toBe(true);
+      expect(document.activeElement, way).toBe(content);
+      block.remove();
+    }
+    expect(registry.ran).toEqual(['file.save', 'edit.bold']);
+    expect(focusedWhenRun).toBe(content); // the editor had it before 加粗 ran
+
+    // 预览: the editor cannot take it either, and the hidden palette lets go of it.
+    content.removeAttribute('tabindex');
+    const block = blocks();
+    palette.open();
+    block.removeAttribute('contenteditable');
+    press(input, 'Escape');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('App\'s hook (setPaletteFocusFallback) replaces that fallback: given the element and whether an editor command runs next, before it runs; null puts the editor back', () => {
+    const { palette, root, input, items, registry, editorFocus } = setup();
+    const content = cmContent();
+    const order: string[] = [];
+    registry.register({ id: 'edit.bold', title: '加粗', shortcut: 'Mod-b', scope: 'editor', run() { order.push('run edit.bold'); } });
+    registry.register({ id: 'file.save', title: '保存', shortcut: 'Mod-s', scope: 'global', run() { order.push('run file.save'); } });
+    // App's decision is its own (CONTRACT §12.6); this one leaves the focus where it is (on <body> after the close).
+    const hook = vi.fn((prev: Element, editorCommand: boolean) => { order.push(`hook ${prev.tagName} ${editorCommand}`); });
+    setPaletteFocusFallback(palette, hook);
+    // [way, the closing action, whether an editor command runs, what runs after the hook]
+    const ways: Array<[string, () => void, boolean, string[]]> = [
+      ['Escape', () => press(input, 'Escape'), false, []],
+      ['the backdrop', () => root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })), false, []],
+      ['close()', () => palette.close(), false, []],
+      ['a global command (Enter)', () => press(input, 'Enter'), false, ['run file.save']], // 保存 is the first item
+      ['an editor command (加粗)', () => {
+        input.value = '加粗';
+        input.dispatchEvent(new Event('input'));
+        expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.bold']);
+        press(input, 'Enter');
+      }, true, ['run edit.bold']],
+    ];
+    for (const [way, close, editorCommand, then] of ways) {
+      const block = document.createElement('section');
+      block.setAttribute('contenteditable', 'true');
+      document.body.appendChild(block);
+      block.focus();
+      palette.open();
+      block.removeAttribute('contenteditable'); // the session ended on its focusout: still there, no longer focusable
+      order.length = 0;
+      close();
+      expect(palette.isOpen(), way).toBe(false);
+      expect(hook, way).toHaveBeenLastCalledWith(block, editorCommand);
+      expect(order, way).toEqual([`hook SECTION ${editorCommand}`, ...then]); // before the command
+      // Not the palette's own fallback; and the hidden palette still lets go of the focus.
+      expect(document.activeElement, way).toBe(document.body);
+      block.remove();
+    }
+    expect(hook).toHaveBeenCalledTimes(ways.length);
+
+    // An element that left the document: given to the hook too.
+    editorFocus.focus();
+    palette.open();
+    editorFocus.remove();
+    press(input, 'Escape');
+    expect(hook).toHaveBeenLastCalledWith(editorFocus, false);
+    expect(hook).toHaveBeenCalledTimes(ways.length + 1);
+
+    // Not for an element that takes the focus back, nor from <body>, nor when the focus went elsewhere meanwhile.
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    other.focus();
+    palette.open();
+    press(input, 'Escape');
+    expect(document.activeElement).toBe(other);
+    other.blur();
+    palette.open();
+    press(input, 'Escape');
+    expect(document.activeElement).toBe(document.body);
+    palette.open();
+    input.value = '加粗';
+    input.dispatchEvent(new Event('input'));
+    press(input, 'Enter');
+    expect(document.activeElement).toBe(content); // an editor command from <body>: the editor, as before
+    palette.open();
+    const question = document.createElement('button');
+    document.body.appendChild(question);
+    question.focus();
+    palette.close();
+    expect(document.activeElement).toBe(question);
+    expect(hook).toHaveBeenCalledTimes(ways.length + 1);
+
+    // null: the palette's own fallback again (the editor's content).
+    setPaletteFocusFallback(palette, null);
+    const block = document.createElement('section');
+    block.setAttribute('contenteditable', 'true');
+    document.body.appendChild(block);
+    block.focus();
+    palette.open();
+    block.removeAttribute('contenteditable');
+    press(input, 'Escape');
+    expect(document.activeElement).toBe(content);
+    expect(hook).toHaveBeenCalledTimes(ways.length + 1);
+    // An unknown palette is ignored.
+    expect(() => setPaletteFocusFallback({ open() {}, close() {}, isOpen: () => false }, hook)).not.toThrow();
+  });
+
+  it('a hook that focuses the editor gets the keyboard there, an editor command then running with it', () => {
+    const { palette, input, items, registry } = setup();
+    const content = cmContent();
+    let focusedWhenRun: Element | null = null;
+    registry.register({ id: 'edit.bold', title: '加粗', shortcut: 'Mod-b', scope: 'editor', run() { focusedWhenRun = document.activeElement; } });
+    setPaletteFocusFallback(palette, () => content.focus());
+    const block = document.createElement('section');
+    block.setAttribute('contenteditable', 'true');
+    document.body.appendChild(block);
+    block.focus();
+    palette.open();
+    block.removeAttribute('contenteditable');
+    input.value = '加粗';
+    input.dispatchEvent(new Event('input'));
+    expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.bold']);
+    press(input, 'Enter');
+    expect(focusedWhenRun).toBe(content);
+    expect(document.activeElement).toBe(content);
+  });
+
+  it('when neither that element nor the editor can take the focus (预览 hides the editor), the hidden palette lets go of it', () => {
+    const { palette, input, editorFocus } = setup();
+    const content = cmContent();
+    content.removeAttribute('tabindex'); // not focusable, as the hidden editor in 预览
+    palette.open();
+    editorFocus.remove();
+    press(input, 'Escape');
+    expect(palette.isOpen()).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('leaves the focus alone when something outside the palette took it meanwhile', () => {
+    const { palette, editorFocus } = setup();
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    palette.open();
+    other.focus(); // e.g. a question dialog raised while the palette was open
+    palette.close();
+    expect(document.activeElement).toBe(other);
+    expect(editorFocus.isConnected).toBe(true);
   });
 
   it('dispose removes the palette element and its listeners', () => {
@@ -133,20 +365,21 @@ describe('createPalette', () => {
 });
 
 describe('createToolbar', () => {
-  it('creates buttons with data-cmd, titles with shortcuts, enabled state and mode highlighting', () => {
+  it('creates buttons with data-cmd, labels with shortcuts, enabled state and mode highlighting', () => {
     const header = document.createElement('header');
     document.body.appendChild(header);
     const registry = createFakeRegistry();
     for (const c of cmds) registry.register(c);
     const toolbar = createToolbar(header, registry);
     const btn = (id: string) => header.querySelector<HTMLButtonElement>(`.mdr-toolbar__btn[data-cmd="${id}"]`)!;
-    expect(btn('file.save').title).toMatch(/^保存 \(.*S\)$/);
+    expect(btn('file.save').getAttribute('aria-label')).toMatch(/^保存 \(.*S\)$/);
+    expect(btn('file.save').hasAttribute('title')).toBe(false);   // the fast tooltip reads data-tip (CONTRACT §12.4)
     expect(btn('file.save').querySelector('svg')).not.toBeNull();
     expect(btn('view.toggleTheme').disabled).toBe(true);
     expect(btn('view.mode.edit').disabled).toBe(true); // not registered yet
     registry.register({ id: 'view.mode.edit', title: '编辑', scope: 'global', run() {} });
     expect(btn('view.mode.edit').disabled).toBe(false);
-    expect(header.querySelectorAll('.mdr-toolbar__sep').length).toBe(3);
+    expect(header.querySelectorAll('.mdr-toolbar__sep').length).toBe(4);
 
     toolbar.setMode('split');
     expect(btn('view.mode.split').classList.contains('is-active')).toBe(true);
@@ -189,12 +422,16 @@ describe('createToolbar', () => {
     const registry = createFakeRegistry();
     const toolbar = createToolbar(header, registry);
     const save = header.querySelector<HTMLButtonElement>('.mdr-toolbar__btn[data-cmd="file.save"]')!;
-    const before = save.title;
+    const before = save.getAttribute('aria-label');
+    expect(before).toBe('保存');
     disposeToolbar(toolbar);
     expect(header.querySelectorAll('.mdr-toolbar__btn').length).toBe(0);
     expect(header.querySelectorAll('.mdr-toolbar__sep').length).toBe(0);
+    expect(header.querySelectorAll('.mdr-toolbar__tail, .mdr-toolbar__group, .mdr-toolbar__value').length).toBe(0);
+    expect(header.childElementCount).toBe(0);
     registry.register({ id: 'file.save', title: '保存X', scope: 'global', run() {} });
-    expect(save.title).toBe(before);           // the detached toolbar is no longer driven by the registry
+    expect(save.getAttribute('aria-label')).toBe(before);   // the detached toolbar is no longer driven by the registry
+    expect(save.dataset.tip).toBe('保存');
     expect(() => { toolbar.setMode('split'); toolbar.setDirty(true); toolbar.setTocVisible(false); }).not.toThrow();
   });
 });

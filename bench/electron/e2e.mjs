@@ -118,6 +118,8 @@ try {
   const st1 = await fileStat(page);
   check('status bar shows the name and 已保存', !!st1 && st1.text.includes('端到端文档.md') && st1.text.includes('已保存'), st1?.text);
   check('status bar file state is "saved"', st1?.state === 'saved', st1?.state);
+  // The preview renders after the editor took the text (a frame or a worker round later): wait for it, as for the title.
+  await until(page, (t) => (document.querySelector('.mdr-preview__body')?.textContent ?? '').includes(t), '端到端标题', 8000);
   check('the preview rendered the document',
     (await page.textContent('.mdr-preview__body')).includes('端到端标题'));
 

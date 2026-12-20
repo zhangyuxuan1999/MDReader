@@ -5,9 +5,15 @@
 // non-markdown / multiple files, narrow toolbar, search extras, TOC click in edit/preview mode, ?doc=
 // status label, progress indicator on large/huge, rich-doc bottom screenshots.
 // Run: node bench/verify/ux/12-gaps.mjs
+// Screenshots go to $MDR_UX_SHOTS, by default a directory under the system temp dir (fix round 4d, as ux/11 and ux/13:
+// they were written into the main checkout's tracked bench/verify/ux/shots).
+import { mkdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { launch, open, loadText, getText, lineText, cursor, placeCursor, selectRange, step, expect, check, measure, finish, sleep, statusText, getFailures, BASE } from './lib.mjs';
 
-const OUT = '/Users/zyx/LocalDocuments/MDReader/bench/verify/ux/shots';
+const OUT = process.env.MDR_UX_SHOTS || path.join(os.tmpdir(), 'mdreader-ux-shots');
+mkdirSync(OUT, { recursive: true });
 const { browser, context, page, errors } = await launch();
 await open(page, '?mode=split');
 const lineOf = (needle) => page.evaluate((n) => { const d = window.__mdr.app.editor.view.state.doc; for (let i = 1; i <= d.lines; i++) if (d.line(i).text.startsWith(n)) return i; return -1; }, needle);
@@ -85,14 +91,23 @@ await step('Draft-restore toast does not auto-dismiss (still there after 8 s)', 
 
 // ---------------------------------------------------------------- palette
 await loadText(page, '# 标题\n\n段落 abc def\n', 'pal.md');
-await step('Palette opened with focus on the preview: Esc returns focus to the editor; mouse click runs a command', async () => {
+// Fix round 4d: since the font-settings work the palette hands the focus back to what had it when it opened (CONTRACT
+// §12.6 (a)). The click lands on the preview's empty area below this short document, so the focus was on body and Escape
+// leaves it there; 0.2.1 gave the editor the focus, which is what this check used to expect. Had the click started a
+// preview-edit session (the dev server turns preview editing on), the palette's opening ends it and Escape still leaves
+// the focus on body (§12.6 (c)); the step waits for that end first, as ux/13 does, so Escape cannot race it.
+await step('Palette opened with focus on the preview: Esc leaves the focus on body (CONTRACT §12.6); mouse click runs a command', async () => {
   await page.click('.mdr-preview', { position: { x: 300, y: 300 } });
   await page.keyboard.press('Meta+Shift+p');
   await page.waitForSelector('.mdr-palette:not([hidden])');
+  await page.waitForFunction(() => !document.querySelector('.md-block.is-editing'), null, { timeout: 3000 }).catch(() => {});
   await page.keyboard.press('Escape');
   await sleep(50);
-  const focused = await page.evaluate(() => document.activeElement?.closest('.cm-editor') ? 'editor' : document.activeElement?.tagName);
-  check('Esc from a palette opened while the preview had focus returns focus to the editor', focused === 'editor', `focus on ${focused}`);
+  const focused = await page.evaluate(() => {
+    const a = document.activeElement;
+    return a === document.body ? 'body' : a?.closest('.cm-editor') ? 'editor' : `${a?.tagName}.${a?.className}`;
+  });
+  check('Esc from a palette opened while the preview had focus leaves the focus on body (CONTRACT §12.6 (a))', focused === 'body', `focus on ${focused}`);
   await page.keyboard.press('Meta+Shift+p');
   await page.waitForSelector('.mdr-palette:not([hidden])');
   await page.keyboard.type('预览');
@@ -303,6 +318,9 @@ await step('Search: Mod-f while open refocuses the field; Shift-Enter finds prev
 // ---------------------------------------------------------------- TOC click in edit / preview mode
 await open(page, '?doc=/test-data/small.md&mode=edit');
 await step('TOC click in edit mode moves the editor cursor + scrolls it; in preview mode scrolls the preview', async () => {
+  // Fix round 4d: the TOC is built a frame or two after __mdr.waitIdle() returns for a ?doc= load (0.2.1 too: read at
+  // once, item 30 was missing in about 1 run of 10), so wait for it.
+  await page.waitForFunction(() => document.querySelectorAll('.mdr-toc__item').length > 30, null, { timeout: 10000 });
   const t = await page.evaluate(() => { const a = document.querySelectorAll('.mdr-toc__item')[30]; return { line: Number(a.dataset.line), text: a.textContent }; });
   await page.locator('.mdr-toc__item').nth(30).click();
   await sleep(400);

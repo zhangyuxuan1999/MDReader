@@ -6,6 +6,7 @@ import type { OpenedFile, ToastSpec } from '../src/shared/types';
 import { createCommandRegistry } from '../src/app/registry';
 import { confirmDialog, createDocumentGuard, createQuestionGate } from '../src/app/dialogs';
 import { T } from '../src/shared/i18n';
+import { formatShortcut } from '../src/shared/keys';
 import {
   CLOSE_REQUESTED,
   EDIT_REDO,
@@ -1396,5 +1397,147 @@ describe('App guard flows (R1–R3, App level)', () => {
     type(a, '!');
     view.dispatch({ changes: { from: 4, to: 5 } });
     expect(hoisted.log.filter((l) => l === 'worker.draft:disable')).toEqual([]);
+  });
+
+  // CONTRACT §12.6 / §12.7: 设置 and the menus. A menu click bypasses the panel's hold on the keyboard, so every menu
+  // command but 设置… closes it first; the close question is the one thing raised above it.
+  // Fix round 4 (v3-accept finding 3): on the desktop the 新建 button's tip names ⌘N, the key of 文件 → 新建 (the one
+  // accelerator electron/menu.mjs registers natively). Display only: the window binds no key for it, so the menu runs it
+  // once; the web build has no key for 新建 and shows none; aria-label stays 0.2.1's title text.
+  describe('the 新建 tip (CONTRACT §12.4)', () => {
+    const newBtn = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>('.mdr-toolbar__btn[data-cmd="file.new"]')!;
+    const keyN = (target: EventTarget): KeyboardEvent => {
+      const e = new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', metaKey: true, ctrlKey: true, bubbles: true, cancelable: true });
+      target.dispatchEvent(e);
+      return e;
+    };
+
+    it('desktop: the tip shows the menu\'s ⌘N, the label stays 「新建」, no renderer key; ⌘N through the menu runs 新建 once', async () => {
+      const a = await start(true);
+      expect(newBtn().dataset.tip).toBe(T.fileNew);
+      expect(newBtn().dataset.tipKey).toBe(formatShortcut('Mod-n'));
+      expect(newBtn().getAttribute('aria-label')).toBe(T.fileNew);
+      expect(newBtn().hasAttribute('title')).toBe(false);
+      expect(a.registry.get('file.new')?.shortcut).toBeUndefined();
+      type(a, 'x');
+      a.registry.run('file.save'); // clean, so 新建 below asks nothing
+      await settle();
+      const run = vi.spyOn(a.registry, 'run');
+      // The keydown reaches the window: nothing there takes it (the shell's accelerator runs the menu item instead).
+      for (const target of [a.editor.view.contentDOM, document.body]) expect(keyN(target).defaultPrevented).toBe(false);
+      expect(run).not.toHaveBeenCalled();
+      bridge!.emitCommand('file.new');
+      await settle();
+      expect(run.mock.calls.filter(([id]) => id === 'file.new')).toHaveLength(1);
+      expect(a.getText()).toBe('');
+      expect(document.title).toBe('未命名.md');
+    });
+
+    it('web: no key for 新建 and none in its tip; the label is the title; ⌘N is the browser\'s', async () => {
+      const a = await start(false);
+      expect(newBtn().dataset.tip).toBe(T.fileNew);
+      expect(newBtn().hasAttribute('data-tip-key')).toBe(false);
+      expect(newBtn().getAttribute('aria-label')).toBe(T.fileNew);
+      expect(a.registry.get('file.new')?.shortcut).toBeUndefined();
+      const run = vi.spyOn(a.registry, 'run');
+      expect(keyN(a.editor.view.contentDOM).defaultPrevented).toBe(false);
+      expect(run).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('设置 and the native menus', () => {
+    const settingsPanel = (): HTMLElement | null => root.querySelector<HTMLElement>('.mdr-settings');
+    // jsdom has no canvas: the panel's font probe is told so quietly (every font then counts as installed, as in jsdom).
+    beforeEach(() => {
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      // This window's size offset (view.fontLarger below) must not reach the next App.
+      sessionStorage.clear();
+    });
+
+    it('设置… from the app menu (view.settings) runs the registered command and opens the panel; again only focuses it', async () => {
+      const a = await start(true);
+      const run = vi.spyOn(a.registry, 'run');
+      bridge!.emitCommand('view.settings');
+      expect(run).toHaveBeenCalledWith('view.settings');
+      const panel = settingsPanel()!;
+      expect(panel).not.toBeNull();
+      expect(document.activeElement).toBe(panel);
+      a.editor.focus();
+      bridge!.emitCommand('view.settings');
+      expect(root.querySelectorAll('.mdr-settings')).toHaveLength(1);
+      expect(settingsPanel()).toBe(panel);
+      expect(document.activeElement).toBe(panel);
+    });
+
+    it('any other menu command closes 设置 before it runs; 撤销 too, unless a field of the panel has the focus', async () => {
+      const a = await start(true);
+      type(a, 'abc');
+      a.registry.run('view.settings');
+      const open: boolean[] = [];
+      const run = a.registry.run.bind(a.registry);
+      vi.spyOn(a.registry, 'run').mockImplementation((id) => {
+        open.push(settingsPanel() !== null);
+        return run(id);
+      });
+      bridge!.emitCommand('view.mode.edit');
+      expect(open).toEqual([false]);
+      expect(a.layout.getMode()).toBe('edit');
+      // 视图 → 增大字号 as well: it acts on the document on screen, with the panel gone.
+      a.registry.run('view.settings');
+      open.length = 0;
+      bridge!.emitCommand('view.fontLarger');
+      expect(open).toEqual([false]);
+      expect(a.typography.state().size).toBe(17);
+
+      const exec = vi.fn(() => true);
+      const orig = document.execCommand;
+      document.execCommand = exec as unknown as typeof document.execCommand;
+      try {
+        a.registry.run('view.settings');
+        // The size field has the focus: 撤销 is the field's own and the panel stays.
+        settingsPanel()!.querySelector<HTMLInputElement>('input.mdr-settings__number')!.focus();
+        bridge!.emitCommand(EDIT_UNDO);
+        expect(exec).toHaveBeenCalledWith('undo');
+        expect(settingsPanel()).not.toBeNull();
+        expect(a.getText()).toBe('abc');
+        // The panel itself has the focus: the panel closes and the document's history steps.
+        settingsPanel()!.focus();
+        bridge!.emitCommand(EDIT_UNDO);
+        expect(settingsPanel()).toBeNull();
+        expect(a.getText()).toBe('');
+        expect(exec).toHaveBeenCalledTimes(1);
+      } finally {
+        document.execCommand = orig;
+      }
+    });
+
+    it('a close request with 设置 open asks above the panel and leaves it open; 取消 puts the focus back in it', async () => {
+      const a = await start(true);
+      type(a, 'dirty');
+      a.registry.run('view.settings');
+      const panel = settingsPanel()!;
+      expect(document.activeElement).toBe(panel);
+      bridge!.emitCommand(CLOSE_REQUESTED);
+      await settle();
+      expect(dialogs(root)).toBe(1);
+      expect(dialogText(root)).toBe(NATIVE_T.closeDirty('未命名.md'));
+      expect(settingsPanel()).toBe(panel);
+      // Later in the overlay than the panel's backdrop (which has no z-index): drawn above it.
+      const question = root.querySelector('.mdr-dialog-backdrop')!;
+      expect(question.parentElement).toBe(panel.closest('.mdr-settings-backdrop')!.parentElement);
+      expect(panel.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(question.contains(document.activeElement)).toBe(true);
+      // Escape answers the question, not the panel under it.
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle(20);
+      expect(bridge!.closes).toEqual(['cancel']);
+      expect(dialogs(root)).toBe(0);
+      expect(settingsPanel()).toBe(panel);
+      expect(document.activeElement).toBe(panel);
+      expect(a.getText()).toBe('dirty');
+    });
   });
 });

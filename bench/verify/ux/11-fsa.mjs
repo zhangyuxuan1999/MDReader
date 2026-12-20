@@ -2,7 +2,15 @@
 // Mod-o, save in place (no download), permission denied, save-as, untitled save, cancel, recent menu,
 // reopen from recent (same docId → draft offered), NotFoundError / NotAllowedError on reopen, drop with
 // getAsFileSystemHandle.  Run: node bench/verify/ux/11-fsa.mjs
+// Screenshots go to $MDR_UX_SHOTS, by default a directory under the system temp dir (fix round 4b: they were written
+// into the main checkout's tracked bench/verify/ux/shots).
+import { mkdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { launch, open, getText, step, expect, check, finish, sleep, statusText, getFailures, BASE } from './lib.mjs';
+
+const OUT = process.env.MDR_UX_SHOTS || path.join(os.tmpdir(), 'mdreader-ux-shots');
+mkdirSync(OUT, { recursive: true });
 
 const { browser, context, page, errors } = await launch();
 await context.addInitScript(() => {
@@ -39,7 +47,7 @@ let downloads = 0;
 page.on('download', () => downloads++);
 
 await step('FSA available: save button is 保存 (not 下载)', async () => {
-  const title = await page.evaluate(() => document.querySelector('[data-cmd="file.save"]').title);
+  const title = await page.evaluate(() => document.querySelector('[data-cmd="file.save"]').getAttribute('aria-label') ?? '');
   expect(title.startsWith('保存'), `title "${title}"`);
 });
 const idA = await fsa(() => window.__fsa.add('alpha.md', '# Alpha\n\nalpha body\n'));
@@ -133,7 +141,7 @@ await step('Recent menu opens on click, lists 打开文件… + recent handles, 
     const r = ul.getBoundingClientRect();
     return { items: [...ul.querySelectorAll('li')].map((l) => l.textContent), box: [r.x, r.y, r.width, r.height], inView: r.right <= innerWidth && r.bottom <= innerHeight && r.width > 50 && r.height > 20 };
   });
-  await page.screenshot({ path: '/Users/zyx/LocalDocuments/MDReader/bench/verify/ux/shots/recent-menu-fsa.png' });
+  await page.screenshot({ path: path.join(OUT, 'recent-menu-fsa.png') });
   expect(info.items[0] === '打开文件…', `items ${info.items}`);
   expect(info.items.includes('fresh.md') && info.items.includes('alpha.md'), `items ${info.items}`);
   expect(info.inView, `menu box ${info.box}`);
@@ -192,7 +200,11 @@ await step('Recent entry whose file vanished (NotFoundError): toast + removed fr
   await page.click('.mdr-dialog__btn:has-text("丢弃")');
   await sleep(400);
   const t = await toasts();
-  expect(t.some((x) => x.includes('文件已不存在')), `toasts ${t.join('|')}`);
+  // Since 0.2.1 the failure toast of an open (src/app/native.ts openFailureToast, OPEN_FAIL_T: title, missing,
+  // forgotRecent) names the file, says why, and that the entry was dropped from the list; 0.2.0 said
+  // 「文件已不存在，已从最近列表移除」 (T.fileNotFound in src/shared/i18n.ts).
+  const want = '无法打开「fresh.md」：找不到这个文件，它可能已被移动、重命名或删除，已从最近列表移除';
+  expect(t.includes(want), `toasts ${t.join('|')}`);
   await page.click('.mdr-toolbar__file');
   await page.waitForSelector('.mdr-recent');
   const items = await page.evaluate(() => [...document.querySelectorAll('.mdr-recent li')].map((l) => l.textContent));

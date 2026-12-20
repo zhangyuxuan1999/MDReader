@@ -222,6 +222,11 @@ try {
   const shotDoc = path.join(tmp, '快捷键.md');
   await fsp.writeFile(shotDoc, '# 快捷键测试\n\n选中我\n', 'utf8');
   await emitOpenFile(app, shotDoc);
+  // [A2]'s commands leave the document dirty, so this open asks 「当前文档尚未保存，是否放弃更改？」 first: answer 丢弃,
+  // as a reader would. Before fix round 4e the keys below were pressed behind that unanswered question and still acted
+  // (the leak CONTRACT §12.7 now closes: the open question owns every key the app binds, wherever the focus is).
+  await until(page, () => !!document.querySelector('.mdr-dialog') || document.title.includes('快捷键.md'));
+  if (await page.evaluate(() => !!document.querySelector('.mdr-dialog'))) await clickDialogButton(page, '丢弃');
   await until(page, () => document.title.includes('快捷键.md'));
   for (const [keys, id] of [['Meta+b', 'edit.bold'], ['Meta+/', 'view.cycleMode'], ['Meta+1', 'edit.heading1'], ['Meta+s', 'file.save']]) {
     await page.evaluate(() => { window.__mdr.app.layout.setMode('split'); });
@@ -267,8 +272,11 @@ try {
   await page.evaluate(() => { window.__mdr.app.layout.setMode('split'); });
   await sleep(250);
   note('Playwright keystrokes are injected through CDP and bypass AppKit, so they cannot themselves prove a '
-    + 'native accelerator does not ALSO fire. The registerAccelerator matrix above is the structural proof; '
-    + 'real OS keystrokes need Accessibility permission, which this shell does not have.');
+    + 'native accelerator does not ALSO fire. The registerAccelerator matrix above is the structural proof on '
+    + 'Linux / Windows only: Electron honours registerAccelerator there and ignores it on macOS (electron.d.ts, '
+    + '@platform linux,win32), where every item\'s key equivalent stays live and a key fires once because the '
+    + 'renderer calls preventDefault (CodeMirror\'s keymap, src/app/shortcuts.ts; CONTRACT §12.7 overlay rule). '
+    + 'Real OS keystrokes need Accessibility permission, which this shell does not have.');
 
   console.log('\n[A4] the 编辑 menu reaches CodeMirror');
   note('FIXED (round 2): 撤销 / 重做 are no longer AppKit roles. Chromium\'s Redo editor command cannot '

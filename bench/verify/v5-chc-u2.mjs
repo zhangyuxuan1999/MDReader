@@ -39,7 +39,7 @@ async function stepBoth(P, st) {
   }
   if (st[0] === 'tool') {
     const r = await Promise.all([P.cand, P.base].map(async (S) => {
-      const q = await S.page.evaluate(() => { const b = Array.from(document.querySelectorAll('.mdr-toolbar button')).find((x) => /目录|大纲|TOC/i.test((x.title || '') + (x.getAttribute('aria-label') || ''))) || document.querySelector('.mdr-toolbar button'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, t: b.title || b.getAttribute('aria-label') }; });
+      const q = await S.page.evaluate(() => { const b = Array.from(document.querySelectorAll('.mdr-toolbar button')).find((x) => /目录|大纲|TOC/i.test(x.getAttribute('aria-label') || '')) || document.querySelector('.mdr-toolbar button'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, t: b.getAttribute('aria-label') }; });
       await S.page.mouse.click(q.x, q.y); await L.settle(S, 400); return q.t;
     }));
     return r;

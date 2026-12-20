@@ -17,9 +17,9 @@
   padding: 32px 40px max(48px, 20vh);
   background: var(--mdr-bg);
   color: var(--mdr-fg);
-  font-family: var(--mdr-font-sans);
-  font-size: var(--mdr-preview-font-size);
-  line-height: var(--mdr-line-height);
+  font-family: var(--mdr-content-font);
+  font-size: var(--mdr-content-font-size);
+  line-height: var(--mdr-content-line-height);
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: contain;
 }
@@ -93,6 +93,7 @@
   right: 4px;
   padding: 1px 8px;
   border-radius: 4px;
+  font-family: var(--mdr-font-sans); /* UI label, not reading text (CONTRACT §12.1) */
   font-size: 12px;
   line-height: 1.6;
   color: var(--mdr-fg-muted);
@@ -180,7 +181,7 @@
 
 /* ---- code ----------------------------------------------------------------- */
 .mdr-preview__body code {
-  font-family: var(--mdr-font-mono);
+  font-family: var(--mdr-content-font-mono);
   font-size: 0.9em;
   background: var(--mdr-code-bg);
   color: var(--mdr-code-fg);
@@ -194,7 +195,7 @@
   background: var(--mdr-code-bg);
   color: var(--mdr-code-fg);
   border-radius: 6px;
-  font-family: var(--mdr-font-mono);
+  font-family: var(--mdr-content-font-mono);
   font-size: 0.875em;
   line-height: 1.6;
   tab-size: 2;
@@ -401,7 +402,7 @@
 .mdr-preview__body .md-block.is-editing .md-math[contenteditable="false"] { cursor: pointer; }
 /* A formula being edited shows its TeX source (serialized back to `$…$` / `$$…$$`). */
 .mdr-preview__body .md-math-src {
-  font-family: var(--mdr-font-mono);
+  font-family: var(--mdr-content-font-mono);
   font-size: 0.9em;
   color: var(--mdr-code-fg);
   background: var(--mdr-code-bg);

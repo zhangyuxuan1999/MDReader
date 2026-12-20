@@ -310,9 +310,14 @@
   }
 }
 
+/* A question (dialogs.ts) is drawn above every other child of the overlay: the command palette (1000, editor.css), the
+   perf panel (200), and 设置 and the toasts, which have no z-index (the toasts sit above 设置 by DOM order); and below
+   the toolbar's tooltip (1100, tooltip.css). Without it a question raised while the palette was open was drawn under
+   the palette, and a click on 丢弃 ran the palette item beneath (CONTRACT §12.7). */
 .mdr-dialog-backdrop {
   position: absolute;
   inset: 0;
+  z-index: 1050;
   display: flex;
   align-items: center;
   justify-content: center;

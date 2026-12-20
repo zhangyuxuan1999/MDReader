@@ -220,7 +220,7 @@ try {
     eq(await page.evaluate(() => window.__mdr.app.preview.isPreviewEditable()), true, 'isPreviewEditable');
     const btn = await page.evaluate(() => {
       const b = document.querySelector('.mdr-toolbar__btn[data-cmd="view.togglePreviewEdit"]');
-      return b ? { pressed: b.getAttribute('aria-pressed'), title: b.title } : null;
+      return b ? { pressed: b.getAttribute('aria-pressed'), title: b.getAttribute('aria-label') } : null;
     });
     assert(btn, 'no toolbar button');
     eq(btn.pressed, 'true', 'aria-pressed');

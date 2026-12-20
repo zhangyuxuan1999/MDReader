@@ -8,8 +8,12 @@
     "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans CJK SC", sans-serif;
   --mdr-font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "PingFang SC", monospace;
   --mdr-font-size: 15px;
-  --mdr-preview-font-size: 16px;
-  --mdr-line-height: 1.75;
+  /* Reading typography (CONTRACT §12.1): only the editor and preview text use these; UI chrome keeps the
+     tokens above. src/app/typography.ts overrides them inline on <html> while they differ from these defaults. */
+  --mdr-content-font: var(--mdr-font-sans);
+  --mdr-content-font-mono: var(--mdr-font-mono);
+  --mdr-content-font-size: 16px;
+  --mdr-content-line-height: 1.75;
 
   /* slightly warm, high-contrast light palette */
   --mdr-bg: #faf8f4;

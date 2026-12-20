@@ -1,0 +1,334 @@
+/* src/styles/settings.css — the 设置 panel (src/app/settingsPanel.ts, CONTRACT §12.6). Its own 13px UI type,
+   independent of the reading size it controls; colours from tokens only, so both themes follow tokens.css. */
+
+/* Full-window, transparent and without z-index on purpose: the document behind is seen unaltered while its
+   typography changes, a question dialog appended to the overlay later stacks above it by DOM order (and the toasts,
+   which the panel is inserted before), and it still catches the outside mousedown that closes the panel. */
+.mdr-settings-backdrop {
+  position: absolute;
+  inset: 0;
+}
+.mdr-settings-backdrop.is-centred {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mdr-settings [hidden] {
+  display: none;
+}
+
+/* From 720 px up: hung under the toolbar at the right (settingsPanel.ts sets --mdr-settings-top from the toolbar's
+   rect), so most of the reading column stays in view. The panel is its own stacking context (isolation, no z-index;
+   fix round 4c): the focused segment's z-index (below) orders it among its neighbours only, and the toasts, later in
+   the overlay, stay above the whole panel. */
+.mdr-settings {
+  isolation: isolate;
+  position: absolute;
+  top: var(--mdr-settings-top, 56px);
+  right: 12px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100vh - var(--mdr-settings-top, 56px) - 12px);
+  border: 1px solid var(--mdr-border);
+  border-radius: 10px;
+  background: var(--mdr-bg-elevated);
+  color: var(--mdr-fg);
+  box-shadow: var(--mdr-shadow);
+  font: 13px/1.5 var(--mdr-font-sans);
+  outline: none;
+}
+/* 分栏: hung over the editor instead (settingsPanel.ts sets --mdr-settings-left from the editor pane's left edge,
+   clamped inside the window), so the rendered preview whose typography changes stays in view. */
+.mdr-settings.is-aligned {
+  left: var(--mdr-settings-left, 12px);
+  right: auto;
+}
+.mdr-settings-backdrop.is-centred > .mdr-settings {
+  position: relative;
+  top: auto;
+  right: auto;
+  left: auto;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+}
+
+.mdr-settings__head {
+  flex: none;
+  padding: 14px 18px 4px;
+}
+.mdr-settings__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+/* Head and foot stay put; only the body scrolls (the 640×420 minimum window leaves it about 290 px). */
+.mdr-settings__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 18px;
+}
+.mdr-settings__section {
+  padding: 10px 0 12px;
+}
+.mdr-settings__section + .mdr-settings__section {
+  border-top: 1px solid var(--mdr-border);
+}
+.mdr-settings__heading {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mdr-fg-muted);
+}
+.mdr-settings__row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 12px;
+  margin: 8px 0;
+}
+/* Same height as the controls, so a label sits on the line of its control's first row. */
+.mdr-settings__label {
+  line-height: 28px;
+  white-space: nowrap;
+}
+.mdr-settings__field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.mdr-settings__custom {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: stretch;
+}
+
+/* ---- segmented radios (主题, 行高): native radios, visually hidden but focusable */
+.mdr-settings__seg {
+  display: inline-flex;
+  justify-self: start;
+  border: 1px solid var(--mdr-border);
+  border-radius: 6px;
+  background: var(--mdr-bg);
+}
+.mdr-settings__seg-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 12px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.mdr-settings__seg-item:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.mdr-settings__seg-item:last-child {
+  border-radius: 0 5px 5px 0;
+}
+.mdr-settings__seg-item + .mdr-settings__seg-item {
+  border-left: 1px solid var(--mdr-border);
+}
+.mdr-settings__seg-item:hover {
+  background: var(--mdr-bg-hover);
+}
+.mdr-settings__seg-item:has(:checked) {
+  background: var(--mdr-accent);
+  color: var(--mdr-accent-fg);
+}
+.mdr-settings__seg-item:has(:focus-visible) {
+  z-index: 1;
+  outline: 2px solid var(--mdr-accent);
+  outline-offset: 2px;
+}
+.mdr-settings__seg-input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- fields */
+.mdr-settings__select,
+.mdr-settings__input,
+.mdr-settings__number {
+  box-sizing: border-box;
+  height: 28px;
+  border: 1px solid var(--mdr-border);
+  border-radius: 6px;
+  background: var(--mdr-bg);
+  color: var(--mdr-fg);
+}
+.mdr-settings__select {
+  width: 100%;
+  padding: 0 6px;
+}
+.mdr-settings__input {
+  width: 100%;
+  padding: 0 8px;
+}
+.mdr-settings__input::placeholder {
+  color: var(--mdr-fg-muted);
+  opacity: 1;
+}
+.mdr-settings__input[aria-invalid="true"] {
+  border-color: var(--mdr-danger);
+}
+.mdr-settings__number {
+  width: 56px;
+  padding: 0 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.mdr-settings__stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mdr-settings__step {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--mdr-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mdr-fg);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mdr-settings__step:hover:not([aria-disabled="true"]) {
+  background: var(--mdr-bg-hover);
+}
+.mdr-settings__step[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+.mdr-settings__unit {
+  margin-left: 2px;
+  color: var(--mdr-fg-muted);
+}
+.mdr-settings__window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--mdr-accent-text);
+}
+
+.mdr-settings__note,
+.mdr-settings__hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--mdr-fg-muted);
+}
+.mdr-settings__note--warn {
+  color: var(--mdr-accent-text);
+}
+.mdr-settings__hint {
+  margin-top: 10px;
+}
+.mdr-settings__actions {
+  margin-top: 10px;
+}
+
+/* ---- buttons */
+.mdr-settings__btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--mdr-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mdr-fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mdr-settings__btn:hover {
+  background: var(--mdr-bg-hover);
+}
+.mdr-settings__btn--small {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.mdr-settings__btn--primary {
+  min-width: 72px;
+  border-color: var(--mdr-accent);
+  background: var(--mdr-accent);
+  color: var(--mdr-accent-fg);
+}
+.mdr-settings__btn--primary:hover {
+  background: var(--mdr-accent);
+  filter: brightness(1.08);
+}
+
+/* ---- 预览可编辑 switch: a native checkbox (role=switch) drawn as a track and a knob */
+.mdr-settings__row--switch {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.mdr-settings__switch {
+  appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--mdr-border);
+  border-radius: 10px;
+  background: var(--mdr-bg-hover);
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+.mdr-settings__switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--mdr-fg-muted);
+  transition: transform 120ms ease-out;
+}
+.mdr-settings__switch:checked {
+  border-color: var(--mdr-accent);
+  background: var(--mdr-accent);
+}
+.mdr-settings__switch:checked::before {
+  transform: translateX(14px);
+  background: var(--mdr-accent-fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mdr-settings__switch,
+  .mdr-settings__switch::before {
+    transition: none;
+  }
+}
+
+/* Keyboard focus is always visible; the root itself shows none (it only holds the focus). */
+.mdr-settings :is(button, select, input):focus-visible {
+  outline: 2px solid var(--mdr-accent);
+  outline-offset: 1px;
+}
+
+.mdr-settings__foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 18px 14px;
+  border-top: 1px solid var(--mdr-border);
+}

@@ -4,6 +4,14 @@
 // (mdrNative.onCommand) and is built with `registerAccelerator: false`: the renderer already binds
 // those keys (src/app/App.ts `reg(...)` + src/editor/commands.ts), so registering them natively as
 // well would run the command twice. The accelerator is still DISPLAYED next to the label.
+// Electron honours registerAccelerator only on Linux / Windows (electron.d.ts: `@platform linux,win32`).
+// On macOS every item's key equivalent is live: AppKit offers each key-down the page leaves unconsumed
+// to the main menu. There a key fires once only because the renderer calls preventDefault on every key
+// it acts on — CodeMirror's keymap and src/app/shortcuts.ts, which also consumes, without running them,
+// the app's keys while the palette, a question or 设置 has the focus (else ⌘Z on a 设置 radio would reach
+// 撤销 and undo the document behind the panel). What the renderer leaves alone on purpose reaches the
+// menu: ⌘Z / ⇧⌘Z in a text field → 撤销 / 重做 → that field's own history (src/app/native.ts), and
+// ⌘W / ⌘Q / ⌘C / ⌘V … → their roles.
 // `file.new` is the single exception — the renderer registers 'file.new' without a shortcut, so the
 // menu owns ⌘N and must register it. See RENDERER_UNBOUND below.
 //
@@ -15,7 +23,7 @@
 // history, so Chromium's redo stack is empty and 编辑 → 重做 did nothing at all. Both are custom
 // items now, sent to the renderer like every other command (src/app/native.ts runs CodeMirror's
 // undo/redo), with registerAccelerator:false so ⌘Z / ⇧⌘Z keep taking the CodeMirror keymap path
-// that was always the working one.
+// that was always the working one (on macOS: because that path consumes the key, see above).
 //
 // This module deliberately does NOT import 'electron' so test/electron.menu.test.ts can inspect the
 // template in plain Node; main.mjs feeds it to Menu.buildFromTemplate().
@@ -54,6 +62,10 @@ export function buildMenuTemplate({ appName = 'MDReader', send, isDev = false, i
       submenu: [
         { role: 'about', label: `关于 ${appName}` },
         sep,
+        // Where macOS puts Settings (⌘,; CONTRACT §12.7). Renderer-bound like every command item: the window
+        // opens its own panel; with no window main.mjs brings one up first (WINDOWLESS_COMMANDS).
+        cmd('view.settings', '设置…', 'CmdOrCtrl+,'),
+        sep,
         { role: 'services', label: '服务' },
         sep,
         { role: 'hide', label: `隐藏 ${appName}` },
@@ -75,6 +87,8 @@ export function buildMenuTemplate({ appName = 'MDReader', send, isDev = false, i
       cmd('file.save', '保存', 'CmdOrCtrl+S'),
       cmd('file.saveAs', '另存为…', 'Shift+CmdOrCtrl+S'),
       cmd('file.exportHtml', '导出 HTML…'),
+      // No app menu off macOS: 设置… gets its own group here, so the command set is the same everywhere.
+      ...(isMac ? [] : [sep, cmd('view.settings', '设置…', 'CmdOrCtrl+,')]),
       sep,
       { role: 'close', label: '关闭窗口' },
     ],
@@ -135,6 +149,12 @@ export function buildMenuTemplate({ appName = 'MDReader', send, isDev = false, i
       cmd('view.toggleTheme', '切换主题', 'Shift+CmdOrCtrl+L'),
       cmd('view.palette', '命令面板', 'Shift+CmdOrCtrl+P'),
       cmd('view.mountAll', '全部渲染'),
+      // This window's text size (CONTRACT §12.7). ⌘0 is 正文, so 恢复默认字号 has no key (clicking the size
+      // in the toolbar does the same). ⌘+ and the numpad + reach 增大字号 through renderer aliases (shortcuts.ts).
+      sep,
+      cmd('view.fontLarger', '增大字号', 'CmdOrCtrl+='),
+      cmd('view.fontSmaller', '减小字号', 'CmdOrCtrl+-'),
+      cmd('view.fontReset', '恢复默认字号'),
       ...(isDev
         ? [sep, { role: 'reload', label: '重新加载' }, { role: 'toggleDevTools', label: '开发者工具' }]
         : []),

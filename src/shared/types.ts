@@ -119,6 +119,8 @@ export type CommandId =
   | 'file.new' | 'file.open' | 'file.save' | 'file.saveAs' | 'file.exportHtml'
   | 'view.cycleMode' | 'view.mode.edit' | 'view.mode.split' | 'view.mode.preview' | 'view.toggleToc' | 'view.toggleTheme' | 'view.palette' | 'view.mountAll'
   | 'view.togglePreviewEdit'
+  // CONTRACT §12 (lead, 2026-12-11): Settings (⌘,) and the window's font size.
+  | 'view.settings' | 'view.fontLarger' | 'view.fontSmaller' | 'view.fontReset'
   | 'edit.bold' | 'edit.italic' | 'edit.code' | 'edit.link' | 'edit.heading1' | 'edit.heading2' | 'edit.heading3' | 'edit.heading4' | 'edit.heading5' | 'edit.heading6' | 'edit.paragraph'
   | 'edit.find' | 'edit.toggleTask' | 'edit.gotoLine';
 export interface Command {

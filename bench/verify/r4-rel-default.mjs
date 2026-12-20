@@ -83,7 +83,7 @@ const CASES = {
     try {
       check('(a) production build, nothing stored: no window.__mdr (no test hooks)', await page.evaluate(() => window.__mdr === undefined));
       check('(a) the toolbar button is not pressed', (await pressed(page)) === 'false', String(await pressed(page)));
-      check('(a) the button title names 实验性', (await page.evaluate(() => document.querySelector('[data-cmd="view.togglePreviewEdit"]').title)).startsWith('预览可编辑（实验性）'));
+      check('(a) the button label names 实验性', (await page.evaluate(() => document.querySelector('[data-cmd="view.togglePreviewEdit"]').getAttribute('aria-label') ?? '')).startsWith('预览可编辑（实验性）'));
       check('(a) nothing was stored at startup', (await stored(page)) === null, String(await stored(page)));
       await loadDoc(page);
       check('(a) no contenteditable in the preview at rest', (await editable(page)) === 0);
