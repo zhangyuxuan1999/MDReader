@@ -824,6 +824,13 @@ describe('settings panel: controls', () => {
     expect(document.querySelector('.mdr-toast')).toBeNull();
   });
 
+  it('no field takes a text replacement from the system: both font names and the size (CONTRACT §12.13)', () => {
+    const s = setup();
+    s.panel.open();
+    const fields = [...s.root().querySelectorAll<HTMLInputElement>('input:not([type=radio]):not([type=checkbox])')];
+    expect(fields.map((f) => [f.type, f.getAttribute('autocorrect')])).toEqual([['text', 'off'], ['text', 'off'], ['number', 'off']]);
+  });
+
   it('default size: −, + and the number field apply through setPrefs({ fontSize }), the field on change only', () => {
     const s = setup();
     s.panel.open();

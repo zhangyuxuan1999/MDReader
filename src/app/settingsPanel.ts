@@ -603,6 +603,7 @@ export function createSettingsPanel(d: SettingsPanelDeps): SettingsPanelApi {
     field.setAttribute('aria-label', fieldLabel);
     field.autocomplete = 'off';
     field.spellcheck = false;
+    field.setAttribute('autocorrect', 'off'); // no text replacement by the system (CONTRACT §12.13)
     if (listId) field.setAttribute('list', listId);
     const note = make('p', 'mdr-settings__note mdr-settings__note--warn', T.fontMissing);
     note.id = `${id}-${key}-note`;
@@ -650,6 +651,7 @@ export function createSettingsPanel(d: SettingsPanelDeps): SettingsPanelApi {
     size.max = String(FONT_SIZE.max);
     size.step = '1';
     size.inputMode = 'numeric';
+    size.setAttribute('autocorrect', 'off');
     size.setAttribute('aria-describedby', `${id}-hint`);
     const sizeLabel = make('label', 'mdr-settings__label', T.size);
     sizeLabel.htmlFor = size.id;

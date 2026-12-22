@@ -301,6 +301,11 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
   view.dom.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && (e.isComposing || e.keyCode === 229) && (e.target as Element).closest('.cm-panels')) e.stopPropagation();
   }, true);
+  // Nor do those fields (查找, 替换, 跳转到行) take a text replacement from the system: CodeMirror turns it off for the text
+  // only (CONTRACT §12.13).
+  view.dom.addEventListener('focusin', (e) => {
+    if ((e.target as Element).matches('.cm-panels input')) (e.target as Element).setAttribute('autocorrect', 'off');
+  });
 
   /** Clamps a line number into [1, doc.lines]; returns 0 for anything that is not a finite number,
    *  so the public line-taking methods can no-op instead of throwing on NaN/undefined (fix round 3). */

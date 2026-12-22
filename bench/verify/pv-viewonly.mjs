@@ -4,7 +4,8 @@
 // session keeps its own formatting (the toolbar's 加粗 goes to it) and nothing else acts, during it or after it. 分栏 is
 // the control: its keys and menu items act as before. The session's link box (⌘K) leaves the focus where it went (the
 // palette, 设置, a question, the editor pane), an overlay opened from it acts as from the session's block, and an input
-// method composing in it keeps its own Enter and Escape, as in the palette, 查找 and the editor (G, in 分栏). Also records
+// method composing in it keeps its own Enter and Escape, as in the palette, 查找 and the editor (G, in 分栏). The box opens
+// wholly inside the pane (E14); no field of the app takes a text replacement from the system (G6, §12.13). Also records
 // whether Chromium leaves the focus in the hidden editor after a switch to 预览 (the editor's keymap then consumes a
 // refused key, src/editor/keymap.ts).
 // Run: node bench/verify/pv-viewonly.mjs   (its own `vite --port 5347 --strictPort`; it never stops a server it did
@@ -643,6 +644,55 @@ async function main() {
     }
   }
 
+  // The box opens wholly in the part of the pane that shows, and the pane gets no sideways scrollbar. Up to 0.3.1 it was
+  // cut off at the pane's right edge and at its bottom.
+  {
+    const { context, page } = await boot('split', true);
+    const long = Array.from({ length: 30 }, (_, i) => `第 ${i} 段的文字要够长，才能一直排到预览窗格的右边，再折到下一行去，所以在这里多写几句。`).join('\n\n');
+    /** The character nearest the pane's right edge, or one on the last line that wholly shows. */
+    const spot = (which) => page.evaluate((which) => {
+      const root = document.querySelector('.mdr-preview');
+      const top = root.getBoundingClientRect().top;
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let best = null;
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        if (!n.parentElement.closest('p')) continue;
+        for (let i = 0; i < n.data.length; i++) {
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + 1);
+          const q = r.getBoundingClientRect();
+          if (q.top < top || q.bottom > top + root.clientHeight - 4) continue;
+          if (!best || q[which] > best[which] + 1) best = { right: q.right, bottom: q.bottom, x: q.left + q.width / 2, y: q.top + q.height / 2 };
+        }
+      }
+      return best;
+    }, which);
+    for (const [where, width] of [['1280 px wide', 1280], ['700 px wide', 700]]) {
+      await page.setViewportSize({ width, height: 700 });
+      for (const [name, which] of [['at the right edge', 'right'], ['on the last line that shows', 'bottom']]) {
+        await reload(page, long);
+        await page.waitForFunction(() => document.querySelector('.mdr-preview').textContent.includes('第 5 段'));
+        await settle(page, 200);
+        const at = await spot(which);
+        await page.mouse.click(at.x, at.y);
+        for (let i = 0; i < 40 && !(await editing(page)); i++) await sleep(50);
+        await page.mouse.dblclick(at.x, at.y);
+        await page.keyboard.press('Meta+k');
+        await settle(page, 150);
+        const got = await page.evaluate(() => {
+          const root = document.querySelector('.mdr-preview');
+          const q = root.getBoundingClientRect();
+          const b = document.querySelector('.mdr-preview__link-input')?.getBoundingClientRect();
+          return { pane: [q.left, q.top, q.left + root.clientWidth, q.top + root.clientHeight].map(Math.round), box: b ? [b.left, b.top, b.right, b.bottom].map(Math.round) : null, sideways: root.scrollWidth > root.clientWidth };
+        });
+        const inside = !!got.box && got.box[0] >= got.pane[0] && got.box[1] >= got.pane[1] && got.box[2] <= got.pane[2] && got.box[3] <= got.pane[3];
+        check(`E14 the link box of a word ${name}, in a window ${where}: wholly inside the pane, no sideways scrollbar`, inside && !got.sideways, JSON.stringify(got));
+      }
+    }
+    await context.close();
+  }
+
   // ================================================================ 分栏, 预览可编辑 on: from the link box to the editor pane and the overlays
   // On 0.3.0 the press in the editor pane was undone (the next letter replaced the word selected in the preview), and an
   // editor command chosen from an overlay opened over the link box changed the line of CodeMirror's old caret: line 1.
@@ -763,6 +813,47 @@ async function main() {
     end = await look();
     check('G5 Escape while it composes in the editor of a narrow window is its own: the TOC over the text stays; the next Escape closes it', owned(key) && before.toc && after.toc && !end.toc && end.text === TXT, JSON.stringify({ key, before: before.toc, after: after.toc, end: end.toc, text: end.text }));
     await ime.detach();
+    await context.close();
+  }
+
+  // ================================================================ 分栏: no field takes a text replacement from the system
+  // macOS's own (系统设置 → 键盘 → 文本替换) needs real key presses, so its bubble never shows here. What does: whatever
+  // has the focus says autocorrect="off", which keeps the bubble away (CONTRACT §12.13).
+  {
+    const { context, page } = await boot('split', true);
+    const seen = [];
+    const look = async (sel) => {
+      await settle(page);
+      seen.push([sel, await page.evaluate((sel) => (document.activeElement?.matches(sel) ? document.activeElement.getAttribute('autocorrect') : `focus on ${document.activeElement?.className}`), sel)]);
+    };
+    await page.click('.cm-line');
+    await look('.cm-content');
+    await page.keyboard.press('Meta+f');
+    await look('.cm-search input[name=search]');
+    await page.keyboard.press('Tab');
+    for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement?.matches('.cm-search input[name=replace]'))); i++) await page.keyboard.press('Tab');
+    await look('.cm-search input[name=replace]');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Meta+Alt+g');
+    await look('.cm-goto-line input');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Meta+Shift+p');
+    await look('.mdr-palette__input');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Meta+,');
+    await settle(page);
+    await page.selectOption('.mdr-settings select', 'custom');
+    await page.focus('.mdr-settings input[type=text]');
+    await look('.mdr-settings input[type=text]');
+    await page.focus('.mdr-settings input[type=number]');
+    await look('.mdr-settings input[type=number]');
+    await page.keyboard.press('Escape');
+    await startSession(page, '第二段');
+    await look('.mdr-preview .is-editing');
+    await openLinkBox(page);
+    await look('.mdr-preview__link-input input');
+    check('G6 the editor, 查找, 替换, 跳转到行, the palette, the two fields of 设置, a paragraph being edited and its link box all turn the system\'s text replacement off',
+      seen.length === 9 && seen.every(([, v]) => v === 'off'), JSON.stringify(seen.filter(([, v]) => v !== 'off')));
     await context.close();
   }
 

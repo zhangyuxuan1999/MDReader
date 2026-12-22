@@ -1066,6 +1066,7 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
   cap.setAttribute('tabindex', '-1');
   cap.setAttribute('autocomplete', 'off');
   cap.setAttribute('spellcheck', 'false');
+  cap.setAttribute('autocorrect', 'off');        // (as the block's, begin())
   cap.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1em;padding:0;border:0;margin:0;opacity:0;'
     + 'resize:none;overflow:hidden;pointer-events:none;outline:none;background:transparent;color:transparent;z-index:-1;';
   let capComposing = false;
@@ -1280,6 +1281,9 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     host.hold(info.id);
     w.setAttribute('contenteditable', 'true');
     w.setAttribute('spellcheck', 'false');
+    // No text replacement by the system here, as in the editor pane and in every field of the app (CONTRACT §12.13):
+    // Chromium wrote one whose bubble was still up into whatever block or field had the focus by then
+    w.setAttribute('autocorrect', 'off');
     w.classList.add('is-editing');
     hint.hidden = false;
     exec('defaultParagraphSeparator', 'p');
@@ -1793,6 +1797,7 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     closeLinkUi(false);
     cur.el.removeAttribute('contenteditable');
     cur.el.removeAttribute('spellcheck');        // (P-A: nothing of the session stays on the wrapper — a copy across it)
+    cur.el.removeAttribute('autocorrect');
     clearStamps(cur.el);                         // (P-G: the stamps never leave the session)
     cur.el.classList.remove('is-editing');
     hint.hidden = true;
@@ -2968,15 +2973,11 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     const input = doc.createElement('input');
     input.type = 'url';
     input.placeholder = LINK_PLACEHOLDER;
+    input.setAttribute('autocorrect', 'off');    // (CONTRACT §12.13: an address stays as typed)
     input.value = existing?.getAttribute('href') ?? '';
     box.appendChild(input);
-    const rr = range.getBoundingClientRect?.();
-    const base = root.getBoundingClientRect();
-    const top = (rr && rr.height + rr.width > 0 ? rr.bottom : base.top + 40) - base.top + root.scrollTop + 6;
-    const left = Math.max(8, (rr && rr.width + rr.height > 0 ? rr.left : base.left + 40) - base.left + root.scrollLeft);
-    box.style.top = `${top}px`;
-    box.style.left = `${left}px`;
     root.appendChild(box);
+    placeLinkUi(box, range);
     linkUi = { box, range };
     input.addEventListener('keydown', (e) => {
       // An input method composing in the box owns its keys: Enter takes the letters typed so far, Escape drops them (229
@@ -2989,6 +2990,22 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     });
     input.addEventListener('blur', () => { if (linkUi?.box === box) win.setTimeout(() => leaveLinkUi(box), 0); });
     input.focus({ preventScroll: true });
+  }
+
+  /** The link box opens under the selection, or above it when there is no room below, and always wholly in the part of the
+   *  pane that shows: past the right edge it was cut off, and the pane got a sideways scrollbar. */
+  function placeLinkUi(box: HTMLElement, range: Range): void {
+    const pane = root.getBoundingClientRect();
+    const r = range.getBoundingClientRect?.();
+    const shown = !!r && r.width + r.height > 0;
+    const maxLeft = root.clientWidth - box.offsetWidth - 8;
+    const maxTop = root.clientHeight - box.offsetHeight - 8;
+    const above = shown ? r.top - pane.top - box.offsetHeight - 6 : 0;
+    let top = (shown ? r.bottom - pane.top : 40) + 6;
+    if (top > maxTop && above >= 8) top = above;
+    const left = shown ? r.left - pane.left : 40;
+    box.style.top = `${Math.max(8, Math.min(top, maxTop)) + root.scrollTop}px`;
+    box.style.left = `${Math.max(8, Math.min(left, maxLeft)) + root.scrollLeft}px`;
   }
 
   /** The link box lost the focus: it goes, and a URL nobody confirmed with it. The focus and the selection stay where the

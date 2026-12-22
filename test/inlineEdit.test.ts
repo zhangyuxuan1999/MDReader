@@ -2320,6 +2320,53 @@ describe('the link box (⌘K): where the focus goes when it leaves the box, and 
     }
   });
 
+  // Chromium put a replacement that was still showing its bubble into the field that had the focus by then: Enter in the
+  // box wrote it over the paragraph's first letters (Gemini's check of 2026-12-22, C1 in the desktop app).
+  it('neither the box nor the edited block takes a text replacement from the system; the block keeps no trace of it (CONTRACT §12.13)', () => {
+    const { sim, w, input: box } = openBox();
+    expect([box, w].map((e) => e.getAttribute('autocorrect'))).toEqual(['off', 'off']);
+    sim.pv.endEditSession();
+    expect(w.hasAttribute('autocorrect')).toBe(false);
+  });
+
+  it('it opens under the selection, and wholly inside the pane: to its left at the right edge, above it at the bottom', () => {
+    const PANE = { left: 700, top: 40, width: 520, height: 600 };
+    const BOX = { w: 320, h: 31 };
+    const open = (sel: { left: number; top: number }, pane = PANE, scroll = { x: 0, y: 0 }): [number, number] => {
+      installFakeExec();
+      const sim = setup(TEXT);
+      const p = sim.block(1).querySelector('p')!;
+      document.getSelection()!.removeAllRanges();
+      mousedown(p);
+      selectIn(p.firstChild as Text, 7, p.firstChild as Text, 11);
+      const root = sim.pv.el;
+      const size = { clientWidth: pane.width, clientHeight: pane.height, scrollLeft: scroll.x, scrollTop: scroll.y };
+      for (const [k, value] of Object.entries(size)) Object.defineProperty(root, k, { value, writable: true, configurable: true });
+      vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(pane.left, pane.top, pane.width, pane.height));
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(Math.min(BOX.w, pane.width - 16));
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(BOX.h);
+      Range.prototype.getBoundingClientRect = () => new DOMRect(sel.left, sel.top, 30, 20);
+      try {
+        key(p, 'k', ctrlKey('k'));
+        const box = root.querySelector<HTMLElement>('.mdr-preview__link-input')!;
+        return [parseFloat(box.style.left), parseFloat(box.style.top)];
+      } finally {
+        delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+        for (const k of Object.keys(size)) delete (root as unknown as Record<string, unknown>)[k];
+        vi.restoreAllMocks();
+        sim.pv.endEditSession();
+      }
+    };
+    // [where, the selection, the box's place in the pane]; the pane's left top corner is at (700, 40) in the window
+    expect(open({ left: 740, top: 100 }), 'room on every side').toEqual([40, 100 - 40 + 20 + 6]);
+    expect(open({ left: 1180, top: 100 }), 'at the right edge').toEqual([520 - 320 - 8, 86]);
+    expect(open({ left: 740, top: 600 }), 'on the last line').toEqual([40, 600 - 40 - 6 - 31]);
+    expect(open({ left: 1180, top: 600 }, PANE, { x: 12, y: 900 }), 'both, in a pane that is scrolled').toEqual([192 + 12, 523 + 900]);
+    expect(open({ left: 740, top: 2000 }), 'the selection is scrolled out below').toEqual([40, 600 - 31 - 8]);
+    expect(open({ left: 740, top: -500 }), 'the selection is scrolled out above').toEqual([40, 8]);
+    expect(open({ left: 900, top: 100 }, { ...PANE, width: 200 }), 'a pane narrower than the box').toEqual([8, 86]);
+  });
+
   it('control: the window loses the focus (an app switch): the block has it, and the selection, for the return; no link', () => {
     const { sim, w, input: box } = openBox();
     vi.spyOn(document, 'hasFocus').mockReturnValue(false);

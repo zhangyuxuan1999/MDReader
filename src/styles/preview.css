@@ -447,13 +447,15 @@
   box-shadow: var(--mdr-shadow);
   user-select: none;
 }
-/* ⌘K: the link address input, under the selection. */
+/* ⌘K: the link address input, under the selection (placed by inlineEdit.ts), never wider than the pane. */
 .mdr-preview__link-input {
   position: absolute;
   z-index: 6;
+  width: min(320px, 100% - 16px);
 }
 .mdr-preview__link-input input {
-  width: min(320px, 70vw);
+  display: block;
+  width: 100%;
   box-sizing: border-box;
   padding: 5px 9px;
   font: 13px/1.4 var(--mdr-font-sans);

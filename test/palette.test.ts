@@ -68,6 +68,10 @@ describe('createPalette', () => {
     expect(items()[3].classList.contains('is-disabled')).toBe(true);
   });
 
+  it('its field takes no text replacement from the system (CONTRACT §12.13)', () => {
+    expect(setup().input.getAttribute('autocorrect')).toBe('off');
+  });
+
   it('filters while typing, navigates with arrows and runs with Enter, then refocuses', () => {
     const { palette, registry, input, items, editorFocus } = setup();
     palette.open();

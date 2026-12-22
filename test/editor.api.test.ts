@@ -344,4 +344,14 @@ describe('createEditor', () => {
       expect(panel(), name).toBeNull();
     }
   });
+
+  it('no field takes a text replacement from the system: the text, 查找, 替换, 跳转到行 (CONTRACT §12.13)', () => {
+    const { editor, registry } = setup('word');
+    registry.run('edit.find');
+    registry.run('edit.gotoLine');
+    const fields = [...editor.view.dom.querySelectorAll<HTMLInputElement>('.cm-panels input:not([type=checkbox])')];
+    expect(fields).toHaveLength(3);
+    for (const f of fields) f.focus();   // (browsers focus the panel's field by themselves)
+    expect([editor.view.contentDOM, ...fields].map((f) => f.getAttribute('autocorrect'))).toEqual(['off', 'off', 'off', 'off']);
+  });
 });

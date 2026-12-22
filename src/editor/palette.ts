@@ -106,6 +106,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
   input.setAttribute('aria-label', T.palette);
   input.autocomplete = 'off';
   input.spellcheck = false;
+  input.setAttribute('autocorrect', 'off');   // no text replacement by the system (CONTRACT §12.13)
   const list = doc.createElement('ul');
   list.className = 'mdr-palette__list';
   list.setAttribute('role', 'listbox');
