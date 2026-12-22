@@ -314,7 +314,13 @@ describe('opening and closing 设置', () => {
       const ways: Array<[string, () => void]> = [
         ['Escape', () => press(panel()!, { key: 'Escape' })],
         ['完成', () => panel()!.querySelector<HTMLButtonElement>('button[data-act="done"]')!.click()],
-        ['an outside mousedown', () => backdrop()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))],
+        ['an outside mousedown (nothing: 设置 stays open with the keyboard), then Escape', () => {
+          const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+          backdrop()!.dispatchEvent(down);
+          expect(down.defaultPrevented, `${mode}: the press outside is default-prevented`).toBe(true);
+          expect(document.activeElement, `${mode}: 设置 keeps the keyboard`).toBe(panel());
+          press(panel()!, { key: 'Escape' });
+        }],
         ['Ctrl-, from the menu then Escape', () => { a.registry.run('view.settings'); press(panel()!, { key: 'Escape' }); }],
       ];
       for (const [way, close] of ways) {
@@ -427,12 +433,20 @@ describe('opening and closing 设置', () => {
     }
   });
 
-  type Way = 'Escape' | '完成' | 'a click outside';
-  const WAYS: Way[] = ['Escape', '完成', 'a click outside'];
+  // A click outside 设置 does nothing (CONTRACT §12.7, since the outside-press round): it must not move the keyboard
+  // either, so Escape after it ends where Escape alone does.
+  type Way = 'Escape' | '完成' | 'a click outside (nothing), then Escape';
+  const WAYS: Way[] = ['Escape', '完成', 'a click outside (nothing), then Escape'];
   const closePanel = (way: Way): void => {
     if (way === 'Escape') press(panel()!, { key: 'Escape' });
     else if (way === '完成') panel()!.querySelector<HTMLButtonElement>('button[data-act="done"]')!.click();
-    else backdrop()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    else {
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      backdrop()!.dispatchEvent(down);
+      expect(down.defaultPrevented, 'the press outside is default-prevented').toBe(true);
+      expect(document.activeElement, '设置 keeps the keyboard').toBe(panel());
+      press(panel()!, { key: 'Escape' });
+    }
   };
 
   const paletteInput = (): HTMLInputElement => root.querySelector<HTMLInputElement>('.mdr-palette__input')!;
@@ -504,7 +518,7 @@ describe('opening and closing 设置', () => {
     return { a, block, seen };
   };
 
-  it('Ctrl-, in a live session in 预览, then Escape / 完成 / a click outside: the focus stays on <body> (the editor is hidden), the caret in the block or not', async () => {
+  it('Ctrl-, in a live session in 预览, then Escape / 完成 / a click outside and Escape: the focus stays on <body> (the editor is hidden), the caret in the block or not', async () => {
     for (const caret of [INSIDE, OUTSIDE]) {
       for (const way of WAYS) {
         const what = `caret ${caret}, ${way}`;
@@ -525,7 +539,7 @@ describe('opening and closing 设置', () => {
   // went to the end of the block (in a long list 117 lines below the edit, both panes jumping there), or a Space went
   // into a document the session had not changed. App's view.settings still hands the panel the element focused before
   // the commit (`settings.open(focused)`, src/app/settingsPanel.ts open(focusBefore)): the block, whose fallback this is.
-  it('Ctrl-, in a live session in 分栏, CodeMirror\'s caret in its block (the session wrote, or the caret was there already: finding B), then Escape / 完成 / a click outside: the focus stays on <body>, nothing is dispatched', async () => {
+  it('Ctrl-, in a live session in 分栏, CodeMirror\'s caret in its block (the session wrote, or the caret was there already: finding B), then Escape / 完成 / a click outside and Escape: the focus stays on <body>, nothing is dispatched', async () => {
     for (const way of WAYS) {
       const { a, seen } = await ctrlCommaInSession('split', { caret: INSIDE, way });
       expect(document.activeElement, way).toBe(document.body);
@@ -539,7 +553,7 @@ describe('opening and closing 设置', () => {
 
   // Fix round 2's hazard: given the keyboard at a caret a session that wrote nothing left elsewhere (line 1 after opening
   // a file), the next Space typed there and threw both panes to it.
-  it('Ctrl-, in a live session in 分栏 that wrote nothing (the editor\'s caret outside its block), then Escape / 完成 / a click outside: the focus stays on <body>, nothing moves', async () => {
+  it('Ctrl-, in a live session in 分栏 that wrote nothing (the editor\'s caret outside its block), then Escape / 完成 / a click outside and Escape: the focus stays on <body>, nothing moves', async () => {
     for (const way of WAYS) {
       const { a, seen } = await ctrlCommaInSession('split', { caret: OUTSIDE, way });
       expect(document.activeElement, way).toBe(document.body);

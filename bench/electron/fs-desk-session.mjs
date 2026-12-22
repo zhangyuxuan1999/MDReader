@@ -36,20 +36,24 @@
 //     control, 设置) is open: elementFromPoint finds 不保存 / 取消 / 保存; a mouse click on 取消 keeps the window open with
 //     the overlay open and its focus back (the palette's input), and the document as it was. Before the round the click
 //     landed on a palette item, ran it, and the question stayed up.
-//   - Fix round 4d, the same close question answered by a real mouse click on its BACKDROP, outside its box, over the
-//     palette's list and over its input (and, as a control, over 设置's 跟随系统 and its title), against Escape in the
-//     same state: the click answers 取消 (one window, the document as it was, no command run) and the focus ends where
-//     Escape leaves it, the palette's input (设置's root); the next key lands there (a letter in the palette's input,
-//     Tab inside 设置) and Escape then closes the overlay. Before the round the backdrop's mousedown was not
-//     default-prevented: Chromium then focused what lay under the pointer, body here, and the open overlay lost the keys.
-//   - Fix round 4e, the same close question (the palette or 设置 open under it) answered by a right press and by a ⌃-left
-//     press (page.mouse, Control held) on its backdrop over the editor's text, against Escape: it answers 取消 (one window,
-//     the overlay still open, the document as it was, no command run), the main process is asked for no context menu
-//     (webContents 'context-menu' counted), the focus ends where Escape leaves it and the editor's selection and the
-//     page's selection are unchanged; the next key lands in the overlay. A right press on 设置's own backdrop over the
-//     editor's text closes it as Escape does: the focus in the editor, its caret where it was, no context menu, and a
-//     letter typed next is inserted there (nothing replaced). Tab ×1..4 and Shift-Tab ×1..4 in the close question (the
-//     palette open) cycle 不保存 / 取消 / 保存 from 保存; ⌘B, ⌘= and ⌘Z then change nothing behind it; Escape answers 取消.
+//   - Fix round 4d, the same close question and a real mouse click on its BACKDROP, outside its box, over the palette's
+//     list and over its input (and, as a control, over 设置's 跟随系统 and its title), against Escape in the same state.
+//     Since the outside-press round (CONTRACT §12.7) the click does nothing: the question stays up with the keyboard on
+//     保存, one window, the document as it was; Escape then answers 取消 (no command run) and the focus ends where Escape
+//     alone leaves it, the palette's input (设置's root); the next key lands there (a letter in the palette's input, Tab
+//     inside 设置) and Escape then closes the overlay. Before fix round 4d the backdrop's mousedown was not
+//     default-prevented: Chromium then focused what lay under the pointer, body here, and the open overlay lost the keys;
+//     until the outside-press round the click answered 取消.
+//   - Fix round 4e, the same close question (the palette or 设置 open under it) and a right press or a ⌃-left press
+//     (page.mouse, Control held) on its backdrop over the editor's text, against Escape: the press does nothing (the
+//     question stays up with the keyboard on 保存, one window, the document as it was) and the main process is asked for
+//     no context menu (webContents 'context-menu' counted); Escape then answers 取消 (the overlay still open, no command
+//     run), the focus ends where Escape alone leaves it and the editor's selection and the page's selection are
+//     unchanged; the next key lands in the overlay. A right press on 设置's own backdrop over the editor's text does
+//     nothing either (设置 stays open with the keyboard, no context menu); Escape then closes it as Escape alone does: the
+//     focus in the editor, its caret where it was, and a letter typed next is inserted there (nothing replaced). Tab
+//     ×1..4 and Shift-Tab ×1..4 in the close question (the palette open) cycle 不保存 / 取消 / 保存 from 保存; ⌘B, ⌘= and
+//     ⌘Z then change nothing behind it; Escape answers 取消.
 //     Before the round a context-menu press answered on its mousedown and the contextmenu went, hit-tested again, to what
 //     lay under the pointer (the word there selected and the keyboard taken), and Tab left the question.
 // No page errors.
@@ -637,10 +641,17 @@ try {
       window.__fs4d = fx;
     });
     let pt = null;
+    let mid = null;
     if (how === 'Escape') await page.keyboard.press('Escape'); // the question's 保存 has the focus
     else {
       pt = await backdropPoint(sel);
-      if (pt?.onBackdrop) await page.mouse.click(pt.x, pt.y);
+      if (pt?.onBackdrop) {
+        // The click does nothing (CONTRACT §12.7, since the outside-press round); Escape then answers, as in the other run.
+        await page.mouse.click(pt.x, pt.y);
+        await sleep(800);
+        mid = { state: await ostate(), focus: await focusName(), windows: await windows(), text: await page.evaluate(() => window.__mdr.app.getText()) };
+        await page.keyboard.press('Escape');
+      }
     }
     await sleep(1500);
     const ran = await page.evaluate(() => {
@@ -657,7 +668,11 @@ try {
       check(`${name}: setup (a point of ${how} outside the question's box, with the backdrop on top there)`, false, pt);
       continue;
     }
-    check(`${name}: answers 取消 — the window stays open, the question is gone, ${overlay === 'settings' ? '设置' : 'the palette'} still open, the document as it was, no command run`,
+    if (how !== 'Escape') {
+      check(`${name}: the click does nothing — the question stays up with the keyboard on 保存, one window, the document as it was`,
+        !!mid && mid.windows === 1 && !!mid.state.dialog?.includes('有未保存的更改') && mid.focus === 'the question: 保存' && mid.text === text0, { pt, mid });
+    }
+    check(`${name}: ${how === 'Escape' ? 'answers' : 'Escape then answers'} 取消 — the window stays open, the question is gone, ${overlay === 'settings' ? '设置' : 'the palette'} still open, the document as it was, no command run`,
       n1 === 1 && !s1.dialog && (overlay === 'settings' ? s1.settings : s1.palette) && text1 === text0 && /^● /.test(s1.title) && ran.length === 0,
       { pt, windows: n1, after: s1, ran });
     if (how === 'Escape') afterEscape[overlay] = f1;
@@ -781,10 +796,17 @@ try {
       window.__fs4e = fx;
     });
     let pt = null;
+    let mid = null;
     if (how === 'Escape') await page.keyboard.press('Escape');
     else {
       pt = await textPoint('.mdr-dialog', 'mdr-dialog-backdrop');
-      if (pt?.onBackdrop) await press4e(how, pt);
+      if (pt?.onBackdrop) {
+        // The press does nothing (CONTRACT §12.7, since the outside-press round); Escape then answers, as in the other run.
+        await press4e(how, pt);
+        await sleep(800);
+        mid = { state: await ostate(), focus: await focusName(), windows: await windows(), sel: await editorSel(), menus: (await menus()) - m0 };
+        await page.keyboard.press('Escape');
+      }
     }
     await sleep(1500);
     const ran = await page.evaluate(() => {
@@ -803,7 +825,11 @@ try {
     const n1 = await windows();
     const text1 = await page.evaluate(() => window.__mdr.app.getText());
     const m1 = await menus();
-    check(`${name}: answers 取消 — the window stays open, the question is gone, ${overlay === 'settings' ? '设置' : 'the palette'} still open, the document as it was, no command run, no context menu asked for`,
+    if (how !== 'Escape') {
+      check(`${name}: the press does nothing — the question stays up with the keyboard on 保存, one window, the editor's and the page's selection unchanged, no context menu asked for`,
+        !!mid && mid.windows === 1 && !!mid.state.dialog?.includes('有未保存的更改') && mid.focus === 'the question: 保存' && JSON.stringify(mid.sel) === JSON.stringify(sel0) && mid.menus === 0, { pt, mid });
+    }
+    check(`${name}: ${how === 'Escape' ? 'answers' : 'Escape then answers'} 取消 — the window stays open, the question is gone, ${overlay === 'settings' ? '设置' : 'the palette'} still open, the document as it was, no command run, no context menu asked for`,
       n1 === 1 && !s1.dialog && (overlay === 'settings' ? s1.settings : s1.palette) && text1 === text0 && /^● /.test(s1.title) && ran.length === 0 && m1 === m0,
       { pt, windows: n1, after: s1, ran, menus: m1 - m0 });
     if (how === 'Escape') afterEscape4e[overlay] = f1;
@@ -827,8 +853,9 @@ try {
     check(`${name}: the next key lands in ${overlay === 'settings' ? '设置 (Tab: its trap)' : "the palette's input (a letter)"}, and Escape then closes it`,
       lands && !s2.settings && !s2.palette && (await page.evaluate(() => window.__mdr.app.getText())) === text0, { lands, after: s2 });
   }
-  // 设置's own backdrop: a right press over the editor's text closes it as Escape does — the focus back in the editor with
-  // its caret where it was (no word selected under the pointer), and a letter typed next lands at that caret.
+  // 设置's own backdrop: a right press over the editor's text does nothing (CONTRACT §12.7, since the outside-press round:
+  // 设置 stays open with the keyboard, no context menu); Escape then closes it as Escape alone does — the focus back in
+  // the editor with its caret where it was (no word selected under the pointer), and a letter typed next lands there.
   const settingsRuns = {};
   for (const how of ['Escape', 'right']) {
     const name = `分栏 设置 open, ${how === 'Escape' ? 'Escape (round 4e)' : "a right press on its backdrop over the editor's text"}`;
@@ -841,10 +868,16 @@ try {
     }
     const m0 = await menus();
     let pt = null;
+    let mid = null;
     if (how === 'Escape') await page.keyboard.press('Escape');
     else {
       pt = await textPoint('.mdr-settings', 'mdr-settings-backdrop');
-      if (pt?.onBackdrop) await press4e('right', pt);
+      if (pt?.onBackdrop) {
+        await press4e('right', pt);
+        await sleep(600);
+        mid = { open: (await ostate()).settings, focus: await focusName(), menus: (await menus()) - m0 };
+        await page.keyboard.press('Escape');
+      }
     }
     await sleep(600);
     if (how !== 'Escape' && !pt?.onBackdrop) {
@@ -861,11 +894,13 @@ try {
     const t2 = await page.evaluate(() => window.__mdr.app.getText());
     let at = 0;
     while (at < t1.length && t1[at] === t2[at]) at++;
-    settingsRuns[how] = { closed: !s1.settings, focus: f1, sel: sel1, menus: m1 - m0, typed: t2.length - t1.length, at };
+    settingsRuns[how] = { mid, closed: !s1.settings, focus: f1, sel: sel1, menus: m1 - m0, typed: t2.length - t1.length, at };
     if (how === 'Escape') continue;
     const e = settingsRuns.Escape;
     const r = settingsRuns.right;
-    check(`${name}: closes as Escape does — the focus in ${e?.focus}, the editor's caret and the page's selection as after Escape, no context menu asked for; a letter typed next lands where it does after Escape (inserted, nothing replaced)`,
+    check(`${name}: does nothing — 设置 stays open with the keyboard in it, no context menu asked for`,
+      !!r.mid && r.mid.open === true && r.mid.focus.startsWith('设置') && r.mid.menus === 0, { pt, mid: r.mid });
+    check(`${name}: Escape then closes it as Escape alone does — the focus in ${e?.focus}, the editor's caret and the page's selection as after Escape, no context menu asked for; a letter typed next lands where it does after Escape (inserted, nothing replaced)`,
       !!e && r.closed && e.closed && r.focus === e.focus && JSON.stringify(r.sel) === JSON.stringify(e.sel) && r.menus === 0 && r.typed === 1 && e.typed === 1 && r.at === e.at,
       { pt, escape: e, right: r });
   }

@@ -3,7 +3,8 @@
 
 /* Full-window, transparent and without z-index on purpose: the document behind is seen unaltered while its
    typography changes, a question dialog appended to the overlay later stacks above it by DOM order (and the toasts,
-   which the panel is inserted before), and it still catches the outside mousedown that closes the panel. */
+   which the panel is inserted before), and it still catches a press outside the panel, which does nothing (CONTRACT
+   §12.7: the panel stays open, and none of the press reaches the document). */
 .mdr-settings-backdrop {
   position: absolute;
   inset: 0;

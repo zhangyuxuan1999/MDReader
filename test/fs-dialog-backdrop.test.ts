@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
-// test/fs-dialog-backdrop.test.ts — CONTRACT §12.7 (fix round 4d): a click on a question's backdrop, outside its box,
-// answers 取消 (the cancel id) as Escape does, and the focus ends where Escape leaves it: on the element focused before
-// the question, which src/app/dialogs.ts gives the focus back. The backdrop answers on its mousedown, and the browser
-// runs that mousedown's default action after the handler, when the backdrop is already gone. Until fix round 4d
-// Chromium then moved the focus to what lay under the pointer. Measured on the live page (bench/verify/fs-stack.mjs §5):
+// test/fs-dialog-backdrop.test.ts — CONTRACT §12.7: a press on a question's backdrop, outside its box, does nothing
+// (since the outside-press round, 2026-12-20, after mainstream software: a macOS alert or sheet, a Windows message box and
+// a modal HTML dialog all stay up when the window behind them is clicked; the question has 取消 and Escape). The
+// question stays up and keeps the keyboard on the button it focused; Escape then answers the cancel id and gives the
+// focus back to the element focused before the question, as before.
+// The press must also not move the focus behind the question: Chromium runs a mousedown's default action after the
+// handlers, and it moves the focus to what lies under the pointer. Measured on the live page in fix round 4d
+// (bench/verify/fs-stack.mjs §5), when the backdrop still answered and went away on the mousedown:
 //   - over the find field, the find field took it;
 //   - over the editor's text, the editor took it, with its caret moved to the pointer;
 //   - over 设置's 默认字号 field, that field took it;
 //   - over the palette's list or input, 设置's other parts, the preview, the toolbar, the TOC or a toast, body took it.
-// The palette or 设置 then stayed open without the keyboard: Escape, the arrows and the Tab trap no longer reached it.
-// Since fix round 4d that mousedown is default-prevented. jsdom runs no default action, so `press()` plays it: after a
-// mousedown that was NOT default-prevented the focus goes to `under`, the element under the pointer once the backdrop is
-// gone, or, with nothing focusable there, to body. A mousedown inside the box (its text, its padding, the row of
-// buttons, a button) stays the browser's: not prevented, no answer; a click on a button answers as before.
+// The backdrop's mousedown is default-prevented (src/editor/overlayPress.ts, installBackdropShield). jsdom runs no
+// default action, so `press()` plays it: after a mousedown that was NOT default-prevented the focus goes to `under`, the
+// element under the pointer, or, with nothing focusable there, to body. Until this round the question answered the
+// cancel id on that mousedown (fix round 4d).
+// A mousedown inside the box (its text, its padding, the row of buttons, a button) stays the browser's: not prevented, no
+// answer; a click on a button answers as before.
 import { afterEach, describe, expect, it } from 'vitest';
 import { chooseDialog, confirmDialog } from '../src/app/dialogs';
 
@@ -42,16 +46,22 @@ function page() {
 }
 type Page = ReturnType<typeof page>;
 
-/** A mouse press as Chromium handles it: the mousedown on `target`, then its default action, unless that was prevented:
- *  the focus goes to `under` (null: nothing focusable under the pointer, so body). */
-function press(target: Element, under: HTMLElement | null): MouseEvent {
-  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1, detail: 1 });
+/** A primary click as Chromium handles it on `target`: mousedown, then its default action unless that was prevented (the
+ *  focus goes to `under`; null: nothing focusable under the pointer, so body), mouseup, click. `detail`: the click count.
+ *  Returns whether the mousedown and the mouseup were prevented. */
+function press(target: Element, under: HTMLElement | null, detail = 1): { down: boolean; up: boolean } {
+  const init = { bubbles: true, cancelable: true, button: 0, detail };
+  const down = new MouseEvent('mousedown', { ...init, buttons: 1 });
   target.dispatchEvent(down);
   if (!down.defaultPrevented) {
     if (under) under.focus();
     else (document.activeElement as HTMLElement | null)?.blur?.();
   }
-  return down;
+  const up = new MouseEvent('mouseup', { ...init, buttons: 0 });
+  target.dispatchEvent(up);
+  if (target.isConnected) target.dispatchEvent(new MouseEvent('click', { ...init, buttons: 0 }));
+  if (target.isConnected && detail === 2) target.dispatchEvent(new MouseEvent('dblclick', { ...init, buttons: 0 }));
+  return { down: down.defaultPrevented, up: up.defaultPrevented };
 }
 
 /** Whether a promise has settled, read after the pending reactions ran. */
@@ -75,7 +85,7 @@ const focusName = (pg: Page): string => {
 interface Question {
   name: string;
   ask: (overlay: HTMLElement) => Promise<string | boolean>;
-  /** What Escape and a click outside the box answer. */
+  /** What Escape answers (a click outside the box answers nothing). */
   cancel: string | boolean;
   /** A button of the question, and what a click on it answers. */
   answerLabel: string;
@@ -116,11 +126,11 @@ const PLACES: Array<[string, (p: Page) => HTMLElement | null, (p: Page) => HTMLE
   ['nothing focused (body); a click over the editor\'s text', () => null, (p) => p.editor],
 ];
 
-describe('a click on a question\'s backdrop answers the cancel id and leaves the focus where Escape does (CONTRACT §12.7, fix round 4d)', () => {
+describe('a click on a question\'s backdrop does nothing: the question stays up with the keyboard; Escape then answers and leaves the focus where it did (CONTRACT §12.7)', () => {
   for (const q of QUESTIONS) {
     describe(q.name, () => {
       it.each(PLACES)('%s', async (_what, before, under) => {
-        const answerBy = async (how: 'Escape' | 'backdrop') => {
+        const ask = () => {
           document.body.replaceChildren();
           const pg = page();
           const prev = before(pg);
@@ -130,24 +140,29 @@ describe('a click on a question\'s backdrop answers the cancel id and leaves the
           expect(focusName(pg), 'setup').toBe(want);
           const p = q.ask(pg.overlay);
           const backdrop = pg.overlay.querySelector('.mdr-dialog-backdrop')!;
-          expect(backdrop.contains(document.activeElement), 'the question has the focus').toBe(true);
-          let prevented: boolean | null = null;
-          if (how === 'Escape') {
-            document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-          } else {
-            const down = press(backdrop, under(pg));
-            prevented = down.defaultPrevented;
-          }
-          const value = await p;
-          return { value, focus: focusName(pg), want, prevented, gone: !pg.overlay.querySelector('.mdr-dialog-backdrop') };
+          const asked = document.activeElement;
+          expect(backdrop.contains(asked), 'the question has the focus').toBe(true);
+          return { pg, p, s: watch(p), backdrop, asked, want };
         };
-        const esc = await answerBy('Escape');
-        const click = await answerBy('backdrop');
-        expect(esc).toEqual({ value: q.cancel, focus: esc.want, want: esc.want, prevented: null, gone: true });
-        expect(click.prevented, 'the backdrop\'s mousedown is default-prevented').toBe(true);
-        expect(click.value, 'answers the cancel id').toBe(q.cancel);
-        expect(click.gone).toBe(true);
-        expect(click.focus, 'the focus ends where Escape leaves it: the element focused before the question').toBe(esc.focus);
+        const escape = async (pg: Page, p: Promise<string | boolean>) => {
+          document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          return { value: await p, focus: focusName(pg), gone: !pg.overlay.querySelector('.mdr-dialog-backdrop') };
+        };
+        const a = ask();
+        const esc = await escape(a.pg, a.p);
+        expect(esc).toEqual({ value: q.cancel, focus: a.want, gone: true });
+
+        const b = ask();
+        const click = press(b.backdrop, under(b.pg));
+        const dbl = press(b.backdrop, under(b.pg), 2);
+        await flush();
+        expect(click, 'the backdrop\'s mousedown and mouseup are default-prevented').toEqual({ down: true, up: true });
+        expect(dbl, 'so are those of a double-click\'s second press').toEqual({ down: true, up: true });
+        expect(b.s.done, 'no answer').toBe(false);
+        expect(b.backdrop.isConnected, 'the question stays up').toBe(true);
+        expect(document.activeElement, 'the keyboard stays on the button it focused').toBe(b.asked);
+        const after = await escape(b.pg, b.p);
+        expect(after, 'Escape then answers as it does without the click, and the focus ends where it does').toEqual(esc);
       });
 
       it('a mousedown inside the box (its text, its padding, the row of buttons, a button) is neither prevented nor answered; a click on a button answers as before', async () => {
@@ -180,17 +195,32 @@ describe('a click on a question\'s backdrop answers the cancel id and leaves the
     });
   }
 
-  it('the answer comes from the mousedown itself: nothing waits for a mouseup or a click (no click follows in Chromium: its mousedown node is gone)', async () => {
+  it('a double-click outside, with the keyboard in the editor: nothing; the question keeps the keyboard, the editor gets nothing', async () => {
     const pg = page();
     pg.editor.focus();
     const p = confirmDialog(pg.overlay, { text: 'x', ok: '丢弃', danger: true });
     const s = watch(p);
     const backdrop = pg.overlay.querySelector('.mdr-dialog-backdrop')!;
-    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
-    expect(backdrop.dispatchEvent(down)).toBe(false);
-    expect(backdrop.isConnected).toBe(false);
+    const asked = document.activeElement;
+    const seen: string[] = [];
+    const onPage = (e: Event): void => {
+      if (!(e.target as Element).closest('.mdr-overlay')) seen.push(e.type);
+    };
+    const TYPES = ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'];
+    for (const t of TYPES) document.addEventListener(t, onPage, true);
+    try {
+      expect(press(backdrop, pg.editor)).toEqual({ down: true, up: true });
+      expect(press(backdrop, pg.editor, 2)).toEqual({ down: true, up: true });
+      await flush();
+      expect(s.done).toBe(false);
+      expect(backdrop.isConnected).toBe(true);
+      expect(document.activeElement).toBe(asked);
+      expect(seen, 'no event reached the page').toEqual([]);
+    } finally {
+      for (const t of TYPES) document.removeEventListener(t, onPage, true);
+    }
+    asked!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(await p).toBe(false);
     expect(document.activeElement).toBe(pg.editor);
-    await flush();
-    expect(s).toEqual({ done: true, value: false });
   });
 });

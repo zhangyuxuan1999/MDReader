@@ -5,7 +5,9 @@
 // so it never takes the focus — a click on an item still runs it, hover still moves the selection, the wheel and the
 // list's scrollbar still scroll it. Before, Tab went to the list (a keyboard-focusable scroller) and then to <body>, and
 // a click on an item or the list dropped the focus to <body>; the app's keys then acted behind the open palette. A press
-// on the backdrop closes it as Escape does, with any mouse button (src/editor/overlayPress.ts).
+// on the backdrop closes it as Escape does, with any mouse button, as the command palettes of VS Code, Zed, JetBrains
+// IDEs, Obsidian and GitLab close on a click outside (it has no button of its own); no part of that press, nor the
+// next presses of its double- or triple-click, reaches the page behind (src/editor/overlayPress.ts, CONTRACT §12.7).
 import type { Command, CreatePalette, PaletteApi } from '../shared/types';
 import { formatShortcut } from '../shared/keys';
 import { T } from '../shared/i18n';
@@ -236,7 +238,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
   const onBoxPress = (e: MouseEvent): void => {
     if (e.target !== input) e.preventDefault();
   };
-  // A press on the backdrop (outside the box) closes, as Escape does.
+  // A press on the backdrop (outside the box) closes, as Escape does; none of its gesture reaches the page.
   const backdropPress = installBackdropPress(root, () => close());
   list.addEventListener('click', onClick);
   list.addEventListener('mousemove', onHover);

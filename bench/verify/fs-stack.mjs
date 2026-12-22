@@ -16,10 +16,11 @@
 //      file picker is asked for — stubbed, it answers "cancelled"); a TOC entry in the narrow drawer (编辑 and 分栏: the
 //      editor's caret goes to that heading). Each click reaches its control; the find field takes neither the focus
 //      nor, where the focus stays in the overlay, the typed text. While a question is up, letters do not reach the find
-//      field, and a click on the find field, on 全部替换 or on the 跳转到行 field lands on the question's backdrop (which
-//      answers 取消): no mousedown or click reaches the panel and the document is not changed; the focus is back in
-//      the editor, where it was before the question (fix round 4d; until then Chromium focused what lay under the
-//      pointer once the backdrop was gone: the find field, or body over 全部替换).
+//      field, and a click on the find field, on 全部替换 or on the 跳转到行 field lands on the question's backdrop, which
+//      does nothing (CONTRACT §12.7, since the outside-press round: the question stays up with the focus on its 取消):
+//      no mousedown or click reaches the panel and the document is not changed; Escape then answers 取消 and the focus
+//      is back in the editor, where it was before the question (fix round 4d; until then Chromium focused what lay under
+//      the pointer once the backdrop was gone: the find field, or body over 全部替换).
 //   3. 设置 centred in a 640×420 window, the 行高 segment focused from the keyboard and a toast over it: the toast is
 //      drawn above the segment (the panel is a stacking context of its own), and the segment's focus ring is still
 //      drawn above its neighbour.
@@ -32,11 +33,12 @@
 //      field), the palette's list and input, 设置's 跟随系统 (from 深色), 正文字体, 默认字号, 完成, title and own backdrop,
 //      and with neither open the editor's text, the preview's text, a toolbar button, a TOC entry, a toast's × and its
 //      text; with nothing focused (body) a toolbar button, a TOC entry, the editor's text and the preview's text (分栏,
-//      1400×900). The point must be outside the box with the backdrop on top there. The click answers 取消
-//      (the document and its title as they were), and the focus ends where Escape leaves it: on the element focused
-//      before the question. Nothing else changes: the editor's selection, the find field, the palette's input, the
-//      theme, the TOC, the toasts, both panes' scroll positions; no command runs. The key typed next lands where it
-//      lands after Escape: a letter in the editor at its caret, in the find field or in the palette's input (whose
+//      1400×900). The point must be outside the box with the backdrop on top there. Since the outside-press round the
+//      click does nothing (CONTRACT §12.7): the question stays up with the focus on its 取消 and nothing changes; Escape
+//      then answers 取消 (the document and its title as they were), and the focus ends where Escape alone leaves it: on
+//      the element focused before the question. Nothing else changes: the editor's selection, the find field, the
+//      palette's input, the theme, the TOC, the toasts, both panes' scroll positions; no command runs. The key typed next
+//      lands where it lands after Escape alone: a letter in the editor at its caret, in the find field or in the palette's input (whose
 //      Escape then closes it); Tab inside 设置 (its trap), whose Escape then closes it; with nothing focused, Tab to the
 //      toolbar's first button. Until fix round 4d the backdrop's mousedown was not default-prevented: once the backdrop
 //      was gone Chromium focused what was under the pointer (or body), and with nothing focused it moved the point Tab
@@ -49,11 +51,14 @@
 //      Input.dispatchMouseEvent: about:blank, then the app twice, then back, so both history directions exist), over: the
 //      editor's text (the keyboard in the editor, its caret on line 5), 查找's field (open; 编辑 for 设置, which hangs over
 //      the editor in 分栏), the preview's text, a preview link, the toolbar's 加粗 and 新建; and a question's over 设置's
-//      跟随系统 (深色 chosen) and 默认字号 and over the palette's list. Each against Escape in the same state: the overlay
-//      answers 取消 or closes (an overlay under the question stays up), no command runs, every contextmenu of the press
-//      is default-prevented (no menu), no history navigation, no new page; the focus ends where Escape leaves it and
-//      nothing else changes (the editor's and the page's selection, the document, the theme, the size, the find field,
-//      the palette's input); a letter typed next lands where it lands after Escape. Until fix round 4e every press acted
+//      跟随系统 (深色 chosen) and 默认字号 and over the palette's list. Each against Escape in the same state. Since the
+//      outside-press round (CONTRACT §12.7) a press outside a question or 设置 does nothing — the overlay stays up with
+//      the keyboard where it was and nothing changes; Escape then answers or closes it — and the palette closes on the
+//      press as on Escape. Either way no event of the press reaches the page (recorded at the document's capture phase
+//      outside .mdr-overlay), no command runs but Escape's, every contextmenu of the press is default-prevented (no
+//      menu), no history navigation, no new page; the focus ends where Escape alone leaves it and nothing else changes
+//      (the editor's and the page's selection, the document, the theme, the size, the find field, the palette's input);
+//      a letter typed next lands where it lands after Escape alone. Until fix round 4e every press acted
 //      on its mousedown: Chromium then sent the contextmenu, hit-tested again, to what lay under the pointer (it selected
 //      the word there and took the focus: the next letter replaced it, or the find field's query), and the back / forward
 //      buttons' mouseup left the page. Inside the palette's box: a left, right, ⌃-left or middle press on an item, the
@@ -78,7 +83,9 @@
 //      contextmenu to the focused element in the box (not dropped: the release answers as Escape does), while a right
 //      press lands inside the box (dropped: the release answers nothing, Escape then answers), and while a left press
 //      lands on the backdrop (dropped, and the left press acts at once: the overlay is gone right after its mousedown);
-//      each against Escape in the same state.
+//      each against Escape in the same state. Since the outside-press round these held-press cases apply to the palette
+//      only: for a question and 设置 the menu key, the right press inside the box and the left press on the backdrop do
+//      nothing, and Escape then answers as Escape alone does.
 //   7. fix round 4e, the keyboard: from the discard question (取消 focused) and from the palette, Tab ×1..4 and Shift-Tab
 //      ×1..4, and the same with ⌥ (Chromium on macOS moves the focus on ⌥Tab too, links included), keep the focus on
 //      the question's buttons (取消 ⇄ 丢弃) or in the palette's search field; then ⌘B, ⌘=, ⌘O and a letter change nothing
@@ -88,8 +95,16 @@
 //      the question, the palette or 设置 is open, ⌘B, ⌘=, ⌘O, ⌘Z and ⌘/ do nothing behind it; ⌘, in the palette's case
 //      opens 设置. Until fix round 4e two Tabs reached <body> and a third the toolbar's 新建: ⌘B bolded the document behind
 //      the question, ⌘= changed the size, Enter ran 新建.
+//   8. the outside-press round, a double-click outside (CONTRACT §12.7): page.mouse.dblclick on the backdrop of the dirty
+//      load question, the palette and 设置, over the editor's text, the toolbar's 加粗 and a preview task box (分栏,
+//      1400×900). A question and 设置 stay up with the keyboard where it was and nothing changes; Escape then answers or
+//      closes them as Escape alone does. The palette closes on the first press as on Escape, the focus back in the
+//      editor, and its second press is swallowed: no word is selected, 加粗 does not run, the task box is not ticked, and
+//      no event of either press reaches the page. A control: with no overlay up a single click at the same point acts
+//      there (the selection moves, 加粗 runs, the box is ticked). Until the outside-press round the second press of a
+//      double-click landed on the page (as in 0.2.1).
 // Run: MDR_PORT=<dev server> node bench/verify/fs-stack.mjs [screenshot dir]   (default <os tmpdir>/mdr-fs-stack)
-//      MDR_FS_STACK_ONLY=<regex>: only the sections (§1, §1b, §2 …, §7) whose name matches.
+//      MDR_FS_STACK_ONLY=<regex>: only the sections (§1, §1b, §2 …, §8) whose name matches.
 import { chromium } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -132,6 +147,16 @@ await context.addInitScript(() => {
     window.addEventListener(type, (e) => {
       const t = e.composedPath()[0];
       if ((t.nodeType === 1 ? t : t.parentElement)?.closest('.cm-panels')) window.__inPanel.push(type);
+    }, true);
+  }
+  // §6, §8: the events of a press that reach the page — the document's own listeners see them (nothing stopped them at
+  // the window first) and their target is no part of an overlay.
+  window.__page6 = [];
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu', 'click', 'auxclick', 'dblclick']) {
+    document.addEventListener(type, (e) => {
+      const n = e.composedPath()[0];
+      const el = n?.nodeType === 1 ? n : n?.parentElement;
+      if (el && !el.closest('.mdr-overlay')) window.__page6.push(`${type}@${el === document.body ? 'body' : `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`}/${e.button}`);
     }, true);
   }
   // §6: every mouse event of a press, where it went (hit testing), and whether it ended up default-prevented.
@@ -573,10 +598,14 @@ try {
       await page.mouse.click(at.x, at.y);
       await page.waitForTimeout(400);
       const s = await state();
-      ok(s.downs[0] === 'question backdrop' && s.inPanel.length === 0 && s.find === 'para' && s.text === before.text && s.title === before.title && !s.question,
-        `${name}: a click on ${target} lands on the question's backdrop, which answers 取消: no mousedown or click reaches the panel, nothing is replaced, the document is as it was`, { at, downs: s.downs, inPanel: s.inPanel, find: s.find, question: s.question, changed: s.text !== before.text });
-      ok(s.active === 'editor', `${name}: after that 取消 the focus is back in the editor, where it was before the question (fix round 4d)`, { active: s.active });
-      if (s.question) await closeAll();
+      ok(s.downs[0] === 'question backdrop' && s.inPanel.length === 0 && s.find === 'para' && s.text === before.text && s.title === before.title && s.question,
+        `${name}: a click on ${target} lands on the question's backdrop and does nothing (CONTRACT §12.7): the question stays up, no mousedown or click reaches the panel, nothing is replaced, the document is as it was`, { at, downs: s.downs, inPanel: s.inPanel, find: s.find, question: s.question, changed: s.text !== before.text });
+      ok(s.active === 'question button 取消', `${name}: the question keeps the keyboard on 取消`, { active: s.active });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+      const e = await state();
+      ok(!e.question && e.active === 'editor' && e.text === before.text, `${name}: Escape then answers 取消, the focus back in the editor, where it was before the question`, { question: e.question, active: e.active });
+      if (e.question) await closeAll();
     }
   });
   // The recent-files menu's first item (打开…), 编辑: the menu hangs over the editor's top right.
@@ -954,10 +983,17 @@ try {
             return window.__fs5.run.call(this, id, ...rest);
           };
         });
+        let mid = null;
         if (how === 'Escape') await page.keyboard.press('Escape'); // the question's own key: its default button has the focus
         else {
           pt = await backdropPoint(sel, index ?? 0);
-          if (pt?.onBackdrop) await page.mouse.click(pt.x, pt.y);
+          if (pt?.onBackdrop) {
+            // The click does nothing (CONTRACT §12.7); Escape then answers, as in the other run.
+            await page.mouse.click(pt.x, pt.y);
+            await page.waitForTimeout(400);
+            mid = { ...(await bstate()), ran: await page.evaluate(() => [...window.__fs5.ran]) };
+            await page.keyboard.press('Escape');
+          }
         }
         await page.waitForTimeout(400);
         const after = await bstate();
@@ -985,7 +1021,7 @@ try {
           const c = await bstate();
           closed = st.closes === 'palette' ? c.palette === null : !c.settings;
         }
-        runs[how] = { before, after, ran, pt, lands, closed, keyFocus: keyed.focus };
+        runs[how] = { before, mid, after, ran, pt, lands, closed, keyFocus: keyed.focus };
         if (stateName === '设置') await page.evaluate(() => window.__mdr.app.theme.set('system'));
       }
       const e = runs.Escape;
@@ -994,15 +1030,18 @@ try {
         ok(false, `${name}: setup — a point of ${target} outside the question's box, with the backdrop on top there`, c.pt);
         continue;
       }
+      const same5 = (r) => ({ sel: r.sel, text: r.text, title: r.title, find: r.find, palette: r.palette, settings: r.settings, theme: r.theme, toc: r.toc, toasts: r.toasts, scroll: r.scroll });
+      ok(!!c.mid && c.mid.question && c.mid.focus === 'the question: 取消' && JSON.stringify(same5(c.mid)) === JSON.stringify(same5(c.before)) && c.mid.ran.length === 0,
+        `${name}: does nothing (CONTRACT §12.7) — the question stays up with the keyboard on 取消, nothing behind it changes, no command runs`, { pt: c.pt, mid: c.mid && { question: c.mid.question, focus: c.mid.focus, ran: c.mid.ran } });
       ok(!c.after.question && c.after.text === c.before.text && c.after.title === c.before.title && c.ran.length === 0,
-        `${name}: answers 取消 — the question is gone, the document and its title as they were; no command runs`, { question: c.after.question, title: c.after.title, ran: c.ran });
+        `${name}: Escape then answers 取消 — the question is gone, the document and its title as they were; no command runs`, { question: c.after.question, title: c.after.title, ran: c.ran });
       ok(e.after.focus === e.before.focus && c.after.focus === e.after.focus,
-        `${name}: the focus ends where Escape leaves it, on the element focused before the question (${e.before.focus})`, { pt: c.pt, escape: e.after.focus, click: c.after.focus });
+        `${name}: the focus ends where Escape alone leaves it, on the element focused before the question (${e.before.focus})`, { pt: c.pt, escape: e.after.focus, click: c.after.focus });
       const same = (r) => ({ sel: r.sel, find: r.find, palette: r.palette, settings: r.settings, theme: r.theme, toc: r.toc, toasts: r.toasts, scroll: r.scroll });
       ok(c.before.atTop && e.before.atTop && JSON.stringify(same(c.after)) === JSON.stringify(same(c.before)) && JSON.stringify(same(e.after)) === JSON.stringify(same(e.before)),
         `${name}: nothing else changes (the editor's selection, the find field, the palette's input, 设置, the theme, the TOC, the toasts, both panes' scroll positions, from the top)`, { atTop: [e.before.atTop, c.before.atTop], before: same(c.before), click: same(c.after), escape: same(e.after) });
       ok(e.lands === st.lands && c.lands === e.lands && (!st.closes || (e.closed && c.closed)),
-        `${name}: the next key (${st.key}) lands where it does after Escape: ${st.lands}${st.closes ? `; Escape then closes ${st.closes === 'palette' ? 'the palette' : '设置'}` : ''}`, { escape: e.lands, click: c.lands, closed: [e.closed, c.closed], keyFocus: c.keyFocus });
+        `${name}: the next key (${st.key}) lands where it does after Escape alone: ${st.lands}${st.closes ? `; Escape then closes ${st.closes === 'palette' ? 'the palette' : '设置'}` : ''}`, { escape: e.lands, click: c.lands, closed: [e.closed, c.closed], keyFocus: c.keyFocus });
     }
   });
   // Inside the box a press stays the browser's (dialogs.ts answers only a mousedown on the backdrop itself).
@@ -1162,14 +1201,15 @@ try {
         return window.__spy6.run.call(this, id, ...rest);
       };
       window.__ev6 = [];
+      window.__page6 = [];
     });
   const spyOff6 = () =>
     page.evaluate(() => {
       const s = window.__spy6;
-      if (!s) return { ran: [], ev: [] };
+      if (!s) return { ran: [], ev: [], page: [] };
       window.__mdr.app.registry.run = s.run;
       delete window.__spy6;
-      return { ran: s.ran, ev: window.__ev6.map((e) => `${e.t}@${e.target}/${e.button}${e.prevented ? '!' : ''}`) };
+      return { ran: s.ran, ev: window.__ev6.map((e) => `${e.t}@${e.target}/${e.button}${e.prevented ? '!' : ''}`), page: [...window.__page6] };
     });
   // [overlay pressed, the overlay under it, the place pressed over, its selector, 查找 open, mode, the presses]
   const ALL6 = ['right', 'ctrl-left', 'middle', 'back', 'forward'];
@@ -1233,10 +1273,19 @@ try {
         const before = await s6();
         await spyOn6();
         let pt = null;
+        let mid = null;
         if (how === 'Escape') await page.keyboard.press('Escape');
         else {
           pt = await pointOver(overlay, sel);
           if (pt) await press6(how, pt);
+          // A question and 设置: the press does nothing (CONTRACT §12.7); Escape then answers, as in the other run.
+          if (pt && overlay !== 'palette') {
+            await page.waitForTimeout(400);
+            if (await alive()) {
+              mid = await s6();
+              await page.keyboard.press('Escape');
+            }
+          }
         }
         await page.waitForTimeout(400);
         if (!(await alive())) {
@@ -1248,12 +1297,14 @@ try {
         await page.keyboard.type('k');
         await page.waitForTimeout(250);
         const keyed = await s6();
-        runs[how] = { pt, before, after, ran: spy.ran, ev: spy.ev, menu: spy.ev.filter((e) => e.startsWith('contextmenu') && !e.endsWith('!')), newPages: [...newPages], navs, lands: landed(after, keyed) };
+        runs[how] = { pt, before, mid, after, ran: spy.ran, ev: spy.ev, page: spy.page, menu: spy.ev.filter((e) => e.startsWith('contextmenu') && !e.endsWith('!')), newPages: [...newPages], navs, lands: landed(after, keyed) };
       }
       const e = runs.Escape;
-      const closedBy = (r) => (overlay === 'question' ? !r.after.question : overlay === 'palette' ? !r.after.palette : !r.after.settings);
+      const upIn = (s) => (overlay === 'question' ? s.question : overlay === 'palette' ? s.palette : s.settings);
+      const closedBy = (r) => !upIn(r.after);
       const underUp = (r) => (under === 'settings' ? r.after.settings : under === 'palette' ? r.after.palette : null);
       const same = (r) => ({ sel: r.after.sel, winSel: r.after.winSel, text: r.after.text, title: r.after.title, theme: r.after.theme, size: r.after.size, find: r.after.find, pval: r.after.pval, picker: r.after.picker });
+      const sameS = (s) => ({ sel: s.sel, winSel: s.winSel, text: s.text, title: s.title, theme: s.theme, size: s.size, find: s.find, pval: s.pval, picker: s.picker });
       for (const how of hows) {
         const r = runs[how];
         const name = `§6 ${NAME6[overlay]} backdrop${under ? ` (over ${under === 'settings' ? '设置' : 'the palette'})` : ''}, ${HOW6[how]} over ${place}${mode === 'edit' ? ' (编辑)' : ''}`;
@@ -1265,9 +1316,14 @@ try {
           ok(false, `${name}: the page stays (no history navigation)`, { pt: r.pt, newPages: r.newPages });
           continue;
         }
-        ok(closedBy(r) && closedBy(e) && underUp(r) === underUp(e) && r.ran.length === 0 && r.newPages.length === 0 && r.navs === 0 && r.menu.length === 0,
-          `${name}: ${overlay === 'question' ? 'answers 取消' : 'closes'} as Escape does${under ? `, ${under === 'settings' ? '设置' : 'the palette'} still up` : ''}; nothing under the pointer is activated (no command, no context menu, no link followed, no new page)`,
-          { pt: r.pt, ran: r.ran, menu: r.menu, newPages: r.newPages, navs: r.navs, ev: r.ev.join(' ') });
+        if (overlay !== 'palette') {
+          ok(!!r.mid && upIn(r.mid) && r.mid.focus === r.before.focus && JSON.stringify(sameS(r.mid)) === JSON.stringify(sameS(r.before)),
+            `${name}: does nothing (CONTRACT §12.7) — ${overlay === 'question' ? 'the question stays up' : '设置 stays open'} with the keyboard where it was (${r.before.focus}), nothing changes behind it`,
+            { pt: r.pt, mid: r.mid && { up: upIn(r.mid), focus: r.mid.focus, ...sameS(r.mid) }, before: { focus: r.before.focus, ...sameS(r.before) } });
+        }
+        ok(closedBy(r) && closedBy(e) && underUp(r) === underUp(e) && r.ran.length === 0 && r.newPages.length === 0 && r.navs === 0 && r.menu.length === 0 && r.page.length === 0,
+          `${name}: ${overlay === 'question' ? 'Escape then answers 取消' : overlay === 'settings' ? 'Escape then closes it' : 'closes as Escape does'}${under ? `, ${under === 'settings' ? '设置' : 'the palette'} still up` : ''}; nothing under the pointer is activated (no command, no context menu, no link followed, no new page) and no event of the press reaches the page`,
+          { pt: r.pt, ran: r.ran, menu: r.menu, newPages: r.newPages, navs: r.navs, page: r.page, ev: r.ev.join(' ') });
         ok(r.after.focus === e.after.focus && JSON.stringify(same(r)) === JSON.stringify(same(e)),
           `${name}: the focus ends where Escape leaves it (${e.after.focus}), and nothing else changes (the editor's selection, the page's selection, the document, the theme, the size, the find field, the palette's input)`,
           { escape: { focus: e.after.focus, ...same(e) }, press: { focus: r.after.focus, ...same(r) } });
@@ -1564,7 +1620,7 @@ try {
         const after = await s6();
         const spy = await spyOff6();
         let escaped = null;
-        if (how === 'right-inside' && upOf(after)) {
+        if ((how === 'right-inside' || (overlay !== 'palette' && how !== 'Escape')) && upOf(after)) {
           await page.keyboard.press('Escape');
           await page.waitForTimeout(250);
           escaped = await s6();
@@ -1572,11 +1628,14 @@ try {
         await page.keyboard.type('k');
         await page.waitForTimeout(250);
         const keyed = await s6();
-        runs[how] = { pt, inPt, before, held, after, escaped, ran: spy.ran, ev: spy.ev, lands: landed(escaped ?? after, keyed) };
+        runs[how] = { pt, inPt, before, held, after, escaped, ran: spy.ran, ev: spy.ev, page: spy.page, lands: landed(escaped ?? after, keyed) };
       }
       const e = runs.Escape;
       const same = (s, winSel = true) => ({ sel: s.sel, ...(winSel ? { winSel: s.winSel } : {}), text: s.text, title: s.title, theme: s.theme, size: s.size, find: s.find, pval: s.pval, picker: s.picker });
       const answers = overlay === 'question' ? 'answers 取消' : 'closes';
+      // A question and 设置 (CONTRACT §12.7, since the outside-press round): no press outside does anything, whatever
+      // comes while it is held; Escape then answers. Their setup checks are the palette's.
+      const shield = overlay !== 'palette';
       for (const [how, what] of HOLD6) {
         const r = runs[how];
         const name = `§6 ${NAME6[overlay]} backdrop, a middle press over the editor's text, ${what}`;
@@ -1585,7 +1644,22 @@ try {
           continue;
         }
         const ev = r.ev.join(' ');
-        if (how === 'menu-key') {
+        if (shield) {
+          if (how === 'menu-key') {
+            const menus = r.ev.filter((x) => x.startsWith('contextmenu@'));
+            ok(upOf(r.held) && menus.length === 1 && /\/-1!?$/.test(menus[0]) && !/backdrop/.test(menus[0]),
+              `${name}: setup — the menu key sends one contextmenu, to the focused element in the box (button -1), and the overlay is still up`, { menus, ev });
+          } else if (how === 'right-inside') {
+            ok(upOf(r.held) && r.ev.some((x) => /^mousedown@(?!.-backdrop).*\/2/.test(x)),
+              `${name}: setup — the right press's mousedown lands inside the box (${INSIDE6[overlay]}), and the overlay is still up`, { inPt: r.inPt, ev });
+          }
+          ok(upOf(r.held) && upOf(r.after) && r.ran.length === 0 && r.page.length === 0 && JSON.stringify(same(r.after, false)) === JSON.stringify(same(r.before, false)) && (how === 'right-inside' || r.after.focus === r.before.focus),
+            `${name}: nothing — the overlay stays up${how === 'right-inside' ? '' : ' with the keyboard where it was'}, nothing changes behind it, no command runs, no event of the presses reaches the page`,
+            { ran: r.ran, page: r.page, before: { focus: r.before.focus, ...same(r.before, false) }, held: { up: upOf(r.held), focus: r.held.focus }, after: { up: upOf(r.after), focus: r.after.focus, ...same(r.after, false) }, ev });
+          ok(!!r.escaped && !upOf(r.escaped) && r.escaped.focus === e.after.focus && JSON.stringify(same(r.escaped, false)) === JSON.stringify(same(e.after, false)),
+            `${name}: Escape then ${answers === 'closes' ? 'closes it' : 'answers 取消'}, the focus where Escape alone leaves it (${e.after.focus})`,
+            { escaped: r.escaped && { up: upOf(r.escaped), focus: r.escaped.focus, ...same(r.escaped, false) } });
+        } else if (how === 'menu-key') {
           const menus = r.ev.filter((x) => x.startsWith('contextmenu@'));
           ok(upOf(r.held) && menus.length === 1 && /\/-1!?$/.test(menus[0]) && !/backdrop/.test(menus[0]),
             `${name}: setup — the menu key sends one contextmenu, to the focused element in the box (button -1), and the overlay is still up`, { menus, ev });
@@ -1746,6 +1820,97 @@ try {
     await page.waitForTimeout(300);
     const s = await k7();
     ok(!s.palette && s.settings, '§7 the palette open, the focus on <body>: ⌘, closes it and opens 设置', s);
+    await closeAll();
+  });
+
+  // ---- 8. the outside-press round (CONTRACT §12.7, §12.10): a real double-click outside an overlay (page.mouse.dblclick:
+  // the second press's mousedown has detail 2). Until then the first press answered a question or closed the overlay and
+  // the second landed on what lay under the pointer: it selected a word of the editor's text, ran a toolbar button,
+  // ticked a preview task box. A single click at the same point with no overlay up must change something there (the
+  // place is live).
+  const DOC8 = ['# 双击测试', '', ...Array.from({ length: 30 }, (_, i) => [`## 第 ${i + 1} 节`, '', `- [ ] 任务 ${i + 1} 这是一个足够长的任务`, '', `para ${i + 1} 这是第 ${i + 1} 节的正文，足够长以便占满编辑器的宽度。para`, '']).flat()].join('\n');
+  const P8 = [
+    ["the editor's text", '.cm-line:nth-child(n+12)'],
+    ['a toolbar button (加粗)', '.mdr-toolbar [data-cmd="edit.bold"]'],
+    ['a preview task box', '.mdr-preview input[type=checkbox]'],
+  ];
+  const ready8 = async (overlay) => {
+    await resetApp({ w: 1400, h: 900, mode: 'split', toc: true, doc: DOC8 });
+    await page.evaluate(() => { window.__mdr.app.theme.set('system'); window.__mdr.app.typography.resetWindow(); });
+    if (overlay === 'question') await dirty();
+    await page.evaluate(() => {
+      const v = window.__mdr.app.editor.view;
+      v.focus();
+      v.dispatch({ selection: { anchor: v.state.doc.line(5).from + 3 } });
+    });
+    await panesAtTop();
+    if (overlay === 'question') {
+      await drop('dropped.md', 'text/markdown', '# Dropped\n\ndropped text\n');
+      await page.waitForSelector('.mdr-dialog');
+    } else if (overlay === 'palette') {
+      await page.keyboard.press('Meta+Shift+KeyP');
+      await page.waitForSelector('.mdr-palette:not([hidden])');
+    } else if (overlay === 'settings') {
+      await page.keyboard.press('Meta+Comma');
+      await page.waitForSelector('.mdr-settings');
+      await raf2(page);
+    }
+    await page.waitForTimeout(200);
+  };
+  await section('§8 a double-click outside', async () => {
+    const pts = {};
+    for (const overlay of ['question', 'palette', 'settings']) {
+      const upIn = (s) => (overlay === 'question' ? s.question : overlay === 'palette' ? s.palette : s.settings);
+      const sameS = (s) => ({ sel: s.sel, winSel: s.winSel, text: s.text, title: s.title, theme: s.theme, size: s.size, find: s.find, picker: s.picker });
+      for (const [place, sel] of P8) {
+        const name = `§8 ${NAME6[overlay]} backdrop, a double-click over ${place}`;
+        await ready8(overlay);
+        const before = await s6();
+        const pt = await pointOver(overlay, sel);
+        if (!pt) {
+          ok(false, `${name}: setup — a point of ${place} outside the box, with the backdrop on top there`);
+          continue;
+        }
+        pts[place] ??= pt;
+        await spyOn6();
+        await page.mouse.dblclick(pt.x, pt.y);
+        await page.waitForTimeout(400);
+        const mid = await s6();
+        const spy = await spyOff6();
+        const downs = spy.ev.filter((x) => x.startsWith('mousedown@'));
+        ok(downs.length === 2, `${name}: setup — two presses`, { ev: spy.ev.join(' ') });
+        if (overlay === 'palette') {
+          ok(!mid.palette && mid.focus === 'the editor' && JSON.stringify(sameS(mid)) === JSON.stringify(sameS(before)) && spy.ran.length === 0 && spy.page.length === 0,
+            `${name}: the first press closes it as Escape does (the focus back in the editor); the second reaches nothing — no word selected, no command, no task ticked, the document as it was, no event of either press reaches the page`,
+            { pt, focus: mid.focus, ran: spy.ran, page: spy.page, changed: Object.keys(sameS(before)).filter((k) => JSON.stringify(sameS(before)[k]) !== JSON.stringify(sameS(mid)[k])), ev: spy.ev.join(' ') });
+        } else {
+          ok(upIn(mid) && mid.focus === before.focus && JSON.stringify(sameS(mid)) === JSON.stringify(sameS(before)) && spy.ran.length === 0 && spy.page.length === 0,
+            `${name}: nothing — ${overlay === 'question' ? 'the question stays up' : '设置 stays open'} with the keyboard where it was (${before.focus}); no word selected, no command, no task ticked, the document as it was, no event of either press reaches the page`,
+            { pt, up: upIn(mid), focus: mid.focus, ran: spy.ran, page: spy.page, changed: Object.keys(sameS(before)).filter((k) => JSON.stringify(sameS(before)[k]) !== JSON.stringify(sameS(mid)[k])), ev: spy.ev.join(' ') });
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(250);
+          const esc = await s6();
+          ok(!upIn(esc) && esc.focus === 'the editor' && esc.text === before.text,
+            `${name}: Escape then ${overlay === 'question' ? 'answers 取消' : 'closes it'}, the focus back in the editor`, { up: upIn(esc), focus: esc.focus });
+        }
+      }
+    }
+    // The places are live: with no overlay up, one click at the same point changes something there.
+    for (const [place, sel] of P8) {
+      const pt = pts[place];
+      if (!pt) continue;
+      await ready8(null);
+      const before = await s6();
+      const hit = await page.evaluate(([x, y, sel]) => !!document.elementFromPoint(x, y)?.closest(sel), [pt.x, pt.y, sel]);
+      await spyOn6();
+      await page.mouse.click(pt.x, pt.y);
+      await page.waitForTimeout(400);
+      const after = await s6();
+      const spy = await spyOff6();
+      const changed = Object.keys(before).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+      ok(hit && (spy.ran.length > 0 || changed.includes('text') || changed.includes('sel')),
+        `§8 control: with no overlay up, a click at that point of ${place} acts there (a command runs, the document or the caret changes)`, { pt, hit, ran: spy.ran, changed });
+    }
     await closeAll();
   });
 

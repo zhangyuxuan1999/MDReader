@@ -307,6 +307,60 @@ describe('paint order of the overlay as the real modules build it', () => {
   });
 });
 
+// The outside-press round (2026-12-20): a press on the question's backdrop does nothing — it neither answers the question
+// nor reaches the palette or 设置 under it, which stay open; the question keeps the keyboard. Until then it answered the
+// question's cancel id.
+describe("a press on the question's backdrop, the palette or 设置 under it (CONTRACT §12.7)", () => {
+  /** A primary click on `el`: whether its mousedown and its mouseup were default-prevented. */
+  const click = (el: Element): boolean[] =>
+    ['mousedown', 'mouseup', 'click'].map((type) => {
+      const e = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 });
+      el.dispatchEvent(e);
+      return e.defaultPrevented;
+    }).slice(0, 2);
+
+  it('the palette open: nothing — the question stays up with the keyboard, the palette stays open under it; 取消 then answers', async () => {
+    const s = build();
+    s.palette.open();
+    const p = confirmDialog(s.overlay, { text: '当前文档尚未保存，是否放弃更改？', ok: '丢弃', danger: true });
+    const backdrop = s.overlay.querySelector('.mdr-dialog-backdrop')!;
+    const asked = document.activeElement;
+    expect(backdrop.contains(asked), 'setup: the question has the keyboard').toBe(true);
+    expect(click(backdrop), "the backdrop's mousedown and mouseup are default-prevented").toEqual([true, true]);
+    vi.advanceTimersByTime(0);
+    expect(backdrop.isConnected, 'the question stays up').toBe(true);
+    expect(document.activeElement, 'with the keyboard').toBe(asked);
+    expect(s.palette.isOpen(), 'the palette under it stays open').toBe(true);
+    expect(paintOrder(s.overlay)).toEqual(['mdr-toasts', 'mdr-palette', 'mdr-dialog-backdrop']);
+    answer('取消');
+    await expect(p).resolves.toBe(false);
+    expect(s.palette.isOpen()).toBe(true);
+  });
+
+  it('设置 open: nothing — the question stays up with the keyboard, 设置 stays open under it; 取消 then answers', async () => {
+    const s = build();
+    const panel = s.settings();
+    panel.open();
+    const p = chooseDialog(s.overlay, {
+      text: '文档「a.md」有未保存的更改，是否保存？',
+      choices: [{ id: 'discard', label: '不保存', kind: 'danger' }, { id: 'cancel', label: '取消' }, { id: 'save', label: '保存', kind: 'primary' }],
+      defaultId: 'save',
+      cancelId: 'cancel',
+    });
+    const backdrop = s.overlay.querySelector('.mdr-dialog-backdrop')!;
+    const asked = document.activeElement;
+    expect(backdrop.contains(asked), 'setup: the question has the keyboard').toBe(true);
+    expect(click(backdrop), "the backdrop's mousedown and mouseup are default-prevented").toEqual([true, true]);
+    vi.advanceTimersByTime(0);
+    expect(backdrop.isConnected, 'the question stays up').toBe(true);
+    expect(document.activeElement, 'with the keyboard').toBe(asked);
+    expect(panel.isOpen(), '设置 under it stays open').toBe(true);
+    answer('取消');
+    await expect(p).resolves.toBe('cancel');
+    expect(panel.isOpen()).toBe(true);
+  });
+});
+
 // ---------------------------------------------------------------- fix round 4c: the editor's own layers
 // A paint model for any two elements of the page (CSS 2.1 Appendix E, with today's stacking-context triggers): each is
 // drawn in the nearest stacking context both sit in, at the level of the outermost context it sits in there (its

@@ -2,15 +2,16 @@
 // Escape = cancel; Enter activates the focused button only. The default focus is the confirm button,
 // except for destructive dialogs (danger:true) where it is 取消 so a reflex Enter never loses data.
 // Focus is returned to the previously focused element.
-// A press on the backdrop, outside the box, is cancel too, with any mouse button, and leaves the focus exactly where
-// Escape does (CONTRACT §12.7): src/editor/overlayPress.ts acts on the primary button's mousedown (fix round 4d), on a
-// context-menu press's contextmenu and on any other button's mouseup (fix round 4e), each default-prevented, so nothing
-// under the pointer is focused, selected or activated once the backdrop is gone. A press inside the box is left alone.
+// A press on the backdrop, outside the box, does nothing, with any mouse button (CONTRACT §12.7): the question stays up
+// with the keyboard where it was, as a macOS alert or sheet does, and is answered only by its buttons, Enter and Escape.
+// src/editor/overlayPress.ts (installBackdropShield) default-prevents the press and keeps all of it from the page, so
+// nothing behind the question is focused, selected, activated or opened. Until this rule it answered the cancel id, as
+// Escape does. A press inside the box is left alone.
 // The keyboard stays in the question (fix round 4e): Tab / Shift-Tab, ⌥ or not, cycle its buttons (from the box itself,
 // which a click on its text focuses, Tab goes to the first and Shift-Tab to the last). Before, two Tabs reached <body>
 // and a third the toolbar, and the app's keys then acted behind the question (⌘B bolded the document, Enter ran 新建).
 
-import { installBackdropPress } from '../editor/overlayPress';
+import { installBackdropShield } from '../editor/overlayPress';
 
 export interface ConfirmOptions {
   text: string;
@@ -32,7 +33,7 @@ export interface ChoiceOptions {
   choices: ChoiceOption[];
   /** Focused when the dialog opens, so Enter picks it. */
   defaultId: string;
-  /** Escape, a click on the backdrop, and Enter with focus outside any button all resolve to this. */
+  /** Escape, and Enter with focus outside any button, resolve to this (a press on the backdrop does nothing). */
   cancelId: string;
 }
 
@@ -89,15 +90,16 @@ export function chooseDialog(parent: HTMLElement, o: ChoiceOptions): Promise<str
 
   return new Promise<string>((resolve) => {
     let done = false;
+    const press = installBackdropShield(backdrop);
     const finish = (id: string): void => {
       if (done) return;
       done = true;
+      press.dispose();
       backdrop.remove();
       prevFocus?.focus?.();
       resolve(id);
     };
     for (const [id, b] of buttons) b.addEventListener('click', () => finish(id));
-    installBackdropPress(backdrop, () => finish(o.cancelId)); // the focus stays where finish() puts it (header)
     const order = [...buttons.values()];
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -150,14 +152,15 @@ export function confirmDialog(parent: HTMLElement, o: ConfirmOptions): Promise<b
   backdrop.appendChild(dialog);
 
   return new Promise<boolean>((resolve) => {
+    const press = installBackdropShield(backdrop);
     const finish = (value: boolean): void => {
+      press.dispose();
       backdrop.remove();
       prevFocus?.focus?.();
       resolve(value);
     };
     okBtn.addEventListener('click', () => finish(true));
     cancelBtn.addEventListener('click', () => finish(false));
-    installBackdropPress(backdrop, () => finish(false)); // the focus stays where finish() puts it (header)
     dialog.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();

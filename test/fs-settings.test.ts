@@ -203,6 +203,15 @@ const clickLikeBrowser = (el: HTMLElement): void => {
   }
   el.click();
 };
+/** A click on the backdrop, outside the panel (CONTRACT §12.7, since the outside-press round): nothing — the panel stays
+ *  open with the keyboard where it was; then Escape, on the element that has the focus, closes it. */
+const outsideThenEscape = (s: { overlay: HTMLElement; panel: { isOpen(): boolean } }): void => {
+  const before = document.activeElement;
+  clickLikeBrowser(s.overlay.querySelector<HTMLElement>('.mdr-settings-backdrop')!);
+  expect(s.panel.isOpen(), 'a click outside leaves it open').toBe(true);
+  expect(document.activeElement, 'with the keyboard where it was').toBe(before);
+  key(document.activeElement as HTMLElement, { key: 'Escape' });
+};
 const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
 const prefsCalls = (t: TypographyApi): unknown[] => vi.mocked(t.setPrefs).mock.calls.map((c) => c[0]);
 
@@ -276,7 +285,7 @@ describe('settings panel: lifecycle, focus and keys', () => {
       ['Escape on the root', () => key(s.root(), { key: 'Escape' })],
       ['Escape in the number field', () => (field().focus(), key(field(), { key: 'Escape' }))],
       ['完成', () => clickLikeBrowser(s.button('完成'))],
-      ['a click outside', () => clickLikeBrowser(s.overlay.querySelector<HTMLElement>('.mdr-settings-backdrop')!)],
+      ['a click outside (nothing), then Escape', () => outsideThenEscape(s)],
       ['close()', () => s.panel.close()],
     ];
     for (const [i, [way, close]] of ways.entries()) {
@@ -378,7 +387,7 @@ describe('settings panel: lifecycle, focus and keys', () => {
     const ways: Array<[string, () => void]> = [
       ['Escape', () => key(s.root(), { key: 'Escape' })],
       ['完成', () => clickLikeBrowser(s.button('完成'))],
-      ['a click outside', () => clickLikeBrowser(s.overlay.querySelector<HTMLElement>('.mdr-settings-backdrop')!)],
+      ['a click outside (nothing), then Escape', () => outsideThenEscape(s)],
       ['close()', () => s.panel.close()],
     ];
     for (const [way, close] of ways) {
@@ -408,7 +417,7 @@ describe('settings panel: lifecycle, focus and keys', () => {
       ['Escape on the root', () => s.root(), () => key(s.root(), { key: 'Escape' })],
       ['Escape in the number field', () => (field().focus(), field()), () => key(field(), { key: 'Escape' })],
       ['完成', () => s.root(), () => clickLikeBrowser(s.button('完成'))],
-      ['a click outside', () => s.root(), () => clickLikeBrowser(s.overlay.querySelector<HTMLElement>('.mdr-settings-backdrop')!)],
+      ['a click outside (nothing), then Escape', () => s.root(), () => outsideThenEscape(s)],
       ['close()', () => (field().focus(), field()), () => s.panel.close()],
     ];
     for (const [way, focused, close] of ways) {
@@ -560,16 +569,25 @@ describe('settings panel: lifecycle, focus and keys', () => {
     }
   });
 
-  it('closes on an outside mousedown, not on one inside', () => {
+  // CONTRACT §12.7, since the outside-press round (2026-12-20): a press outside the panel does nothing, as outside a
+  // macOS sheet or a modal HTML dialog; 设置 has 完成 and Escape. Until then it closed the panel.
+  it('an outside mousedown does nothing: default-prevented, the panel stays open with the keyboard; nor does one inside', async () => {
     const s = setup();
     s.panel.open();
     const inside = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
     s.hint().dispatchEvent(inside);
     expect(s.panel.isOpen()).toBe(true);
     const backdrop = s.overlay.querySelector('.mdr-settings-backdrop')!;
-    const outside = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
-    backdrop.dispatchEvent(outside);
-    expect(outside.defaultPrevented).toBe(true);
+    for (const type of ['mousedown', 'mouseup', 'contextmenu']) {
+      const outside = new MouseEvent(type, { bubbles: true, cancelable: true });
+      backdrop.dispatchEvent(outside);
+      expect(outside.defaultPrevented, type).toBe(true);
+      expect(s.panel.isOpen(), type).toBe(true);
+      expect(document.activeElement, type).toBe(s.root());
+    }
+    // The press ends in the tick after its last event (until then its click is swallowed off the backdrop).
+    await new Promise((r) => setTimeout(r, 0));
+    key(s.root(), { key: 'Escape' });
     expect(s.panel.isOpen()).toBe(false);
     expect(document.activeElement).toBe(s.outside);
   });

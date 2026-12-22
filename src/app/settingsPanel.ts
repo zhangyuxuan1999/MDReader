@@ -8,11 +8,13 @@
 // focus (Escape closing the panel underneath, a Tab trap or a focusin pull-back stealing focus from the question). The
 // panel root is focusable (tabindex -1), so a click on any of its text keeps focus inside. While the panel is open
 // shortcuts.ts gives it every key the app binds, wherever the focus is (OWNED_BY_OVERLAY), so no global shortcut acts
-// behind it. A press on the backdrop closes the panel as Escape does, with any mouse button (src/editor/overlayPress.ts).
+// behind it. A press on the backdrop, outside the panel, does nothing, with any mouse button (CONTRACT §12.7): the panel
+// stays up with the keyboard where it was, and closes by 完成, Escape or close(); src/editor/overlayPress.ts
+// (installBackdropShield) keeps all of that press from the page. Until this rule it closed the panel as Escape does.
 import '../styles/settings.css';
 import type { ThemeApi, ThemePref } from '../shared/types';
 import { IS_MAC, formatShortcut, matchShortcut } from '../shared/keys';
-import { installBackdropPress } from '../editor/overlayPress';
+import { installBackdropShield } from '../editor/overlayPress';
 import {
   BODY_FONTS,
   CODE_FONTS,
@@ -523,12 +525,6 @@ export function createSettingsPanel(d: SettingsPanelDeps): SettingsPanelApi {
     }
   };
 
-  /** A press on the backdrop, outside the panel, by the rules of overlayPress.ts: it closes the panel as Escape does,
-   *  and no default action of that press moves the focus once the backdrop is gone (close() puts it back). */
-  const onBackdropDown = (backdrop: HTMLElement): void => {
-    if (ui?.backdrop === backdrop) close();
-  };
-
   /** A toast stacks above the backdrop (see open()) and takes its own click, but not the keyboard: a toast button that
    *  took the focus and then went away would drop it to <body>, where Escape no longer reaches the panel and the app's
    *  shortcuts would act behind it. */
@@ -712,7 +708,7 @@ export function createSettingsPanel(d: SettingsPanelDeps): SettingsPanelApi {
     root.addEventListener('change', onChange);
     root.addEventListener('focusout', onFocusOut);
     root.addEventListener('click', onClick);
-    installBackdropPress(backdrop, () => onBackdropDown(backdrop));
+    const press = installBackdropShield(backdrop);
 
     const u: Ui = {
       backdrop,
@@ -731,7 +727,8 @@ export function createSettingsPanel(d: SettingsPanelDeps): SettingsPanelApi {
       editSwitch,
       seen: d.typography.state(),
       prevFocus: null,
-      offs: [],
+      // The backdrop's listeners go with the panel (those of the window once a press begun on it has ended).
+      offs: [() => press.dispose()],
       placeFrame: 0,
     };
     sync(u, true);

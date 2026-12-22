@@ -11,14 +11,16 @@
 //      share of the reading column left visible): nothing clipped, 13px text; one screenshot each, plus the 640×420
 //      body scrolled to its end and a 1000×700 shot with the window-size line, the custom field and its note.
 //   4. focus at close, with App's own panel (⌘,) and the palette (⇧⌘P), 分栏, 预览可编辑 off: the reader wheels the
-//      preview and clicks its text (the focus stays on <body>), opens and closes — Escape, 完成, a click outside. The
-//      focus stays on <body>; Space and PageDown never edit the document (no 未保存) and nothing jumps back; after
-//      Escape they page the preview (after 完成 / a click outside they may do nothing). The editor focused before ⌘,
+//      preview and clicks its text (the focus stays on <body>), opens and closes — Escape, 完成, or (the palette) a
+//      click outside; a click outside 设置 does nothing (CONTRACT §12.7, since the outside-press round: it stays open
+//      with the keyboard) and Escape then closes it. The focus stays on <body>; Space and PageDown never edit the
+//      document (no 未保存) and nothing jumps back; after Escape alone they page the preview (after 完成 / a click
+//      outside they may do nothing). The editor focused before ⌘,
 //      gets the focus back; ⌘B after a close from <body> still bolds (and is undone). A toast raised while 设置 is open
 //      is above its backdrop: its × takes the click, the panel stays open with the keyboard. The wheel stays blocked.
 //      A live preview-edit session (预览可编辑 on; medium.md, the preview at about 3000 px, CodeMirror's caret on line 1,
 //      or already in the session's block) when ⌘, or ⇧⌘P opens: the open ends it and its block stays, no longer
-//      editable. Closed by Escape, 完成 or a click outside (the palette: Escape, a click outside), then Space and three
+//      editable. Closed by Escape, 完成 or a click outside then Escape (the palette: Escape, a click outside), then Space and three
 //      letters: in 分栏 and 预览, whether the session wrote a letter or nothing and wherever CodeMirror's caret is (fix
 //      round 3), the focus stays on <body>, the caret does not move, nothing is typed, nothing jumps, and after Escape
 //      Space pages the preview. The same after a letter typed in the 3rd item of a 120-item list (round 2 sent the next
@@ -473,14 +475,19 @@ try {
     const detail = { before: s0, closed: s1, space: s2, pageDown: s3 };
     return { focusBody: s1.focus === 'body', untouched, noJump, paged, detail, how };
   };
+  /** Whether the last click outside 设置 left it open with the keyboard (CONTRACT §12.7: a press outside does nothing). */
+  let stayed = null;
   const closeWays = [
     ['Escape', () => page.keyboard.press('Escape'), true],
     ['完成', () => page.getByRole('button', { name: '完成' }).click(), false],
     [
-      'a click outside (on the preview)',
+      'a click outside (on the preview: nothing), then Escape',
       async () => {
         const b = await page.locator('.mdr-preview').boundingBox();
         await page.mouse.click(b.x + b.width - 60, b.y + b.height - 60);
+        await page.waitForTimeout(200);
+        stayed = (await appPanel()) && (await page.evaluate(() => document.activeElement === document.querySelector('.mdr-settings')));
+        await page.keyboard.press('Escape');
       },
       false,
     ],
@@ -495,10 +502,11 @@ try {
     await page.waitForTimeout(200);
     const closed = !(await appPanel());
     const r = await keysAfterClose(s0, way);
+    const outside = way.startsWith('a click outside');
     ok(
-      s0.focus === 'body' && opened && closed && r.focusBody && r.untouched && r.noJump && (!mustPage || r.paged),
-      `设置 (⌘,) closed by ${way} from <body>: the focus stays on <body>, Space / PageDown ${mustPage ? 'page the preview' : 'never edit'}, no 未保存, no jump`,
-      { paged: r.paged, ...r.detail },
+      s0.focus === 'body' && opened && closed && r.focusBody && r.untouched && r.noJump && (!mustPage || r.paged) && (!outside || stayed === true),
+      `设置 (⌘,) closed by ${way} from <body>: ${outside ? 'the click leaves it open with the keyboard; ' : ''}the focus stays on <body>, Space / PageDown ${mustPage ? 'page the preview' : 'never edit'}, no 未保存, no jump`,
+      { paged: r.paged, ...(outside ? { stayed } : {}), ...r.detail },
     );
   }
   // The editor focused before ⌘,: it gets the focus back.
@@ -713,14 +721,17 @@ try {
   /** Neither pane moved by more than `tol` px between a and b. */
   const still = (a, b, tol = 120) => Math.abs(b.preview - a.preview) <= tol && Math.abs(b.editor - a.editor) <= tol;
   const sessionCases = [];
+  // A click outside 设置 does nothing (CONTRACT §12.7, since the outside-press round): Escape then closes it. The palette
+  // still closes on a click outside.
+  const OUTSIDE_THEN_ESCAPE = 'a click outside (nothing), then Escape';
   for (const typed of [false, true]) {
-    for (const way of ['Escape', '完成', 'a click outside']) sessionCases.push({ kind: '设置 (⌘,)', mode: 'split', way, typed });
+    for (const way of ['Escape', '完成', OUTSIDE_THEN_ESCAPE]) sessionCases.push({ kind: '设置 (⌘,)', mode: 'split', way, typed });
     for (const way of ['Escape', 'a click outside']) sessionCases.push({ kind: 'the palette (⇧⌘P)', mode: 'split', way, typed });
   }
   // CodeMirror's caret already in the block, nothing written (round 2 read it as "the session wrote" and gave the editor
   // the keyboard: Space went into the document).
   for (const kind of ['设置 (⌘,)', 'the palette (⇧⌘P)']) sessionCases.push({ kind, mode: 'split', way: 'Escape', typed: false, caretIn: true });
-  for (const way of ['Escape', '完成', 'a click outside']) sessionCases.push({ kind: '设置 (⌘,)', mode: 'preview', way, typed: false });
+  for (const way of ['Escape', '完成', OUTSIDE_THEN_ESCAPE]) sessionCases.push({ kind: '设置 (⌘,)', mode: 'preview', way, typed: false });
   sessionCases.push({ kind: '设置 (⌘,)', mode: 'preview', way: 'Escape', typed: true });
   for (const typed of [false, true]) sessionCases.push({ kind: 'the palette (⇧⌘P)', mode: 'preview', way: 'Escape', typed });
   for (const typed of [false, true]) {
@@ -750,11 +761,17 @@ try {
     );
     let pt = null;
     let ran = null;
+    let stayedOpen = null;
     if (way === 'Escape') await page.keyboard.press('Escape');
     else if (way === '完成') await page.getByRole('button', { name: '完成' }).click();
-    else if (way === 'a click outside') {
+    else if (way === 'a click outside' || way === OUTSIDE_THEN_ESCAPE) {
       pt = await outsidePoint();
       if (pt) await page.mouse.click(pt.x, pt.y);
+      if (way === OUTSIDE_THEN_ESCAPE) {
+        await page.waitForTimeout(250);
+        stayedOpen = await page.evaluate(() => !!document.querySelector('.mdr-settings') && document.activeElement === document.querySelector('.mdr-settings'));
+        await page.keyboard.press('Escape');
+      }
     } else {
       await page.keyboard.type(way);
       await page.waitForTimeout(200);
@@ -765,7 +782,7 @@ try {
     const r = await afterClose();
     const s1 = await snap();
     const lines = await changedLines(before);
-    const setup = sess.editable && sess.startLine > 0 && sess.inBlock === (typed || caretIn) && opened.open && opened.block.connected && !opened.block.editable && !r.overlay && (way !== 'a click outside' || !!pt);
+    const setup = sess.editable && sess.startLine > 0 && sess.inBlock === (typed || caretIn) && opened.open && opened.block.connected && !opened.block.editable && !r.overlay && (!way.startsWith('a click outside') || !!pt) && (way !== OUTSIDE_THEN_ESCAPE || stayedOpen === true);
     const where = mode === 'split' ? '分栏' : '预览';
     const sessWhat = typed
       ? 'that wrote a letter (the caret at the end of the written block)'
