@@ -47,20 +47,24 @@ function page() {
 type Page = ReturnType<typeof page>;
 
 /** A primary click as Chromium handles it on `target`: mousedown, then its default action unless that was prevented (the
- *  focus goes to `under`; null: nothing focusable under the pointer, so body), mouseup, click. `detail`: the click count.
- *  Returns whether the mousedown and the mouseup were prevented. */
-function press(target: Element, under: HTMLElement | null, detail = 1): { down: boolean; up: boolean } {
+ *  focus goes to `under`; null: nothing focusable under the pointer, so body), mouseup, click. `detail`: the click count;
+ *  `t`: the events' timeStamp (jsdom's own by default). Returns whether the mousedown and the mouseup were prevented. */
+function press(target: Element, under: HTMLElement | null, detail = 1, t?: number): { down: boolean; up: boolean } {
   const init = { bubbles: true, cancelable: true, button: 0, detail };
-  const down = new MouseEvent('mousedown', { ...init, buttons: 1 });
+  const at = <E extends Event>(e: E): E => {
+    if (t !== undefined) Object.defineProperty(e, 'timeStamp', { value: t });
+    return e;
+  };
+  const down = at(new MouseEvent('mousedown', { ...init, buttons: 1 }));
   target.dispatchEvent(down);
   if (!down.defaultPrevented) {
     if (under) under.focus();
     else (document.activeElement as HTMLElement | null)?.blur?.();
   }
-  const up = new MouseEvent('mouseup', { ...init, buttons: 0 });
+  const up = at(new MouseEvent('mouseup', { ...init, buttons: 0 }));
   target.dispatchEvent(up);
-  if (target.isConnected) target.dispatchEvent(new MouseEvent('click', { ...init, buttons: 0 }));
-  if (target.isConnected && detail === 2) target.dispatchEvent(new MouseEvent('dblclick', { ...init, buttons: 0 }));
+  if (target.isConnected) target.dispatchEvent(at(new MouseEvent('click', { ...init, buttons: 0 })));
+  if (target.isConnected && detail === 2) target.dispatchEvent(at(new MouseEvent('dblclick', { ...init, buttons: 0 })));
   return { down: down.defaultPrevented, up: up.defaultPrevented };
 }
 
@@ -153,8 +157,8 @@ describe('a click on a question\'s backdrop does nothing: the question stays up 
         expect(esc).toEqual({ value: q.cancel, focus: a.want, gone: true });
 
         const b = ask();
-        const click = press(b.backdrop, under(b.pg));
-        const dbl = press(b.backdrop, under(b.pg), 2);
+        const click = press(b.backdrop, under(b.pg), 1, 1000);
+        const dbl = press(b.backdrop, under(b.pg), 2, 1200);
         await flush();
         expect(click, 'the backdrop\'s mousedown and mouseup are default-prevented').toEqual({ down: true, up: true });
         expect(dbl, 'so are those of a double-click\'s second press').toEqual({ down: true, up: true });
@@ -209,8 +213,8 @@ describe('a click on a question\'s backdrop does nothing: the question stays up 
     const TYPES = ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'];
     for (const t of TYPES) document.addEventListener(t, onPage, true);
     try {
-      expect(press(backdrop, pg.editor)).toEqual({ down: true, up: true });
-      expect(press(backdrop, pg.editor, 2)).toEqual({ down: true, up: true });
+      expect(press(backdrop, pg.editor, 1, 1000)).toEqual({ down: true, up: true });
+      expect(press(backdrop, pg.editor, 2, 1200)).toEqual({ down: true, up: true });
       await flush();
       expect(s.done).toBe(false);
       expect(backdrop.isConnected).toBe(true);

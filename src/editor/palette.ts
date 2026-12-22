@@ -7,7 +7,14 @@
 // a click on an item or the list dropped the focus to <body>; the app's keys then acted behind the open palette. A press
 // on the backdrop closes it as Escape does, with any mouse button, as the command palettes of VS Code, Zed, JetBrains
 // IDEs, Obsidian and GitLab close on a click outside (it has no button of its own); no part of that press, nor the
-// next presses of its double- or triple-click, reaches the page behind (src/editor/overlayPress.ts, CONTRACT §12.7).
+// next presses of its double- or triple-click, reaches the page behind (src/editor/overlayPress.ts, CONTRACT §12.7),
+// whatever other buttons go down while it is held (the chord round: the release clicked what lay under it). A back or
+// forward press of that double- or triple-click goes nowhere wherever it is released, even once its swallow has ended
+// without that release (a press says the button is up: its release was lost), and even under a question or 设置 raised
+// meanwhile, which never sees it (the in-box round's fix check).
+// Inside the box the back and forward buttons go nowhere (the same module, the in-box round): pressed inside the box,
+// wherever they are released — outside the window, after a click on an item closed the palette — the web page does not
+// go back or forward (CONTRACT §12.7 says in which browsers a page can stop that).
 import type { Command, CreatePalette, PaletteApi } from '../shared/types';
 import { formatShortcut } from '../shared/keys';
 import { T } from '../shared/i18n';

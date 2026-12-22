@@ -10,7 +10,13 @@
 // shortcuts.ts gives it every key the app binds, wherever the focus is (OWNED_BY_OVERLAY), so no global shortcut acts
 // behind it. A press on the backdrop, outside the panel, does nothing, with any mouse button (CONTRACT §12.7): the panel
 // stays up with the keyboard where it was, and closes by 完成, Escape or close(); src/editor/overlayPress.ts
-// (installBackdropShield) keeps all of that press from the page. Until this rule it closed the panel as Escape does.
+// (installBackdropShield) keeps all of that press from the page, and on the web a back or forward press there does not
+// go back or forward where a page can stop that (§12.7). Until this rule it closed the panel as Escape does.
+// A press inside the panel is the browser's, but for the back and forward buttons, which go nowhere (the same module,
+// the in-box round): pressed inside the panel, wherever they are released — on a toast, outside the window, after the
+// panel closed — the web page does not go back or forward (CONTRACT §12.7 says in which browsers a page can stop that).
+// Not covered: a press that goes down on a toast or, with ?perf=1, the perf panel, which paint above the panel outside
+// its backdrop, and is released outside that backdrop too, on the toast or the perf panel itself included (§12.7).
 import '../styles/settings.css';
 import type { ThemeApi, ThemePref } from '../shared/types';
 import { IS_MAC, formatShortcut, matchShortcut } from '../shared/keys';

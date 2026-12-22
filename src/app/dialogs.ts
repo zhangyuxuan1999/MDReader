@@ -5,8 +5,12 @@
 // A press on the backdrop, outside the box, does nothing, with any mouse button (CONTRACT §12.7): the question stays up
 // with the keyboard where it was, as a macOS alert or sheet does, and is answered only by its buttons, Enter and Escape.
 // src/editor/overlayPress.ts (installBackdropShield) default-prevents the press and keeps all of it from the page, so
-// nothing behind the question is focused, selected, activated or opened. Until this rule it answered the cancel id, as
-// Escape does. A press inside the box is left alone.
+// nothing behind the question is focused, selected, activated or opened, and on the web a back or forward press there
+// does not go back or forward where a page can stop that (CONTRACT §12.7). Until this rule it answered the cancel id, as
+// Escape does. A press inside the box is left alone, but for the back and forward buttons, which go nowhere (the same
+// module, the in-box round): their mousedown there is default-prevented, and their mouseup wherever it lands, even once
+// the question is answered while the button is held, so the web page does not go back or forward (CONTRACT §12.7 says
+// in which browsers a page can stop that).
 // The keyboard stays in the question (fix round 4e): Tab / Shift-Tab, ⌥ or not, cycle its buttons (from the box itself,
 // which a click on its text focuses, Tab goes to the first and Shift-Tab to the last). Before, two Tabs reached <body>
 // and a third the toolbar, and the app's keys then acted behind the question (⌘B bolded the document, Enter ran 新建).
