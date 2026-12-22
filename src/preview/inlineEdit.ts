@@ -2979,11 +2979,37 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     root.appendChild(box);
     linkUi = { box, range };
     input.addEventListener('keydown', (e) => {
+      // An input method composing in the box owns its keys: Enter takes the letters typed so far, Escape drops them (229
+      // alone: Safari sends that key after the composition's end)
+      if (e.isComposing || e.keyCode === 229) return;
+      // Tab closes it too: the browser's own Tab would take the focus to a control far away, and end the session
+      const tab = e.key === 'Tab' && !e.metaKey && !e.ctrlKey;
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); closeLinkUi(true); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLinkUi(false); }
+      else if (e.key === 'Escape' || tab) { e.preventDefault(); e.stopPropagation(); closeLinkUi(false); }
     });
-    input.addEventListener('blur', () => { if (linkUi?.box === box) win.setTimeout(() => { if (linkUi?.box === box) closeLinkUi(false); }, 0); });
+    input.addEventListener('blur', () => { if (linkUi?.box === box) win.setTimeout(() => leaveLinkUi(box), 0); });
     input.focus({ preventScroll: true });
+  }
+
+  /** The link box lost the focus: it goes, and a URL nobody confirmed with it. The focus and the selection stay where the
+   *  user took them: in the block (a press put the caret there) the session goes on; anywhere else (the palette, the
+   *  editor pane, a control, an empty spot) it ends, as when the block itself loses the focus. Only when the window lost
+   *  the focus (an app switch: the box is still the document's active element) is the block given it, for the return.
+   *  A press on the block's own scrollbar (a table or code wider than the pane) gives it the focus and places no caret:
+   *  the selection from before the box is put back, or the next letters would go nowhere. */
+  function leaveLinkUi(box: HTMLElement): void {
+    if (linkUi?.box !== box) return;
+    if (box.contains(doc.activeElement)) { closeLinkUi(false); return; }
+    const { range } = linkUi;
+    linkUi = null;
+    box.remove();
+    if (!s) return;
+    if (s.el.contains(doc.activeElement) && !selectionIn(s.el)) {
+      const sel = doc.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    endIfLeft(s);
   }
 
   /** A collapsed caret gets a link whose text is the URL: typed as text, then linked — never insertHTML,
@@ -3040,6 +3066,8 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
     for (const e of Array.from(el.querySelectorAll('[style]'))) if (!e.hasAttribute('data-mdr-o')) e.removeAttribute('style');
   }
 
+  /** Closes the link box (Enter: `apply`; Escape, Tab): the block has the focus and the selection of before again. At the
+   *  session's end (teardown: `s` is null by then) only the box goes. */
   function closeLinkUi(apply: boolean): void {
     const ui = linkUi;
     if (!ui) return;
@@ -3597,13 +3625,15 @@ export function createInlineEdit(host: InlineEditHost): InlineEditApi {
   function onFocusOut(e: FocusEvent): void {
     const cur = s;
     if (!cur || !(e.target instanceof Node) || !cur.el.contains(e.target)) return;
-    win.setTimeout(() => {
-      if (s !== cur || linkUi) return;
-      const a = doc.activeElement;
-      if (a && cur.el.contains(a)) return;
-      if (!doc.hasFocus()) return;      // the window lost focus (app switch): keep the session
-      end();
-    }, 0);
+    win.setTimeout(() => { if (!linkUi) endIfLeft(cur); }, 0);
+  }
+  /** The session's block, or its link box, lost the focus a tick ago: the session ends, unless the block has it (again). */
+  function endIfLeft(cur: Session): void {
+    if (s !== cur) return;
+    const a = doc.activeElement;
+    if (a && cur.el.contains(a)) return;
+    if (!doc.hasFocus()) return;        // the window lost focus (app switch): keep the session
+    end();
   }
 
   function onSelectionChange(): void {

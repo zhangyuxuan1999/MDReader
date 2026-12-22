@@ -15,8 +15,9 @@
 //   - 分栏, 设置: 加粗 and 标题 1, nothing typed and typed, at block 109 and at block 653: exactly one line changes and it is in
 //     the session's block (its first line); neither pane moves by more than 40 px; the editor has the focus; 设置 closed.
 //   - 分栏, the palette open instead (block 109): the same.
-//   - 预览, 设置 (block 109, nothing typed): the command shows the editor (预览 → 分栏, as every editor command from the menu)
-//     and the change lands in the block; the block stays on screen in both panes.
+//   - 预览, 设置 (block 109, nothing typed): nothing (CONTRACT §12.11, 2026-12-20: 预览 runs no editor command; up to 0.3.0
+//     the command showed the editor, 预览 → 分栏, and the change landed in the block): no line changes, 设置 stays open,
+//     still 预览, neither pane moves.
 //   - Control, 视图 → 切换主题 while 设置 is open after a session (nothing typed / typed): as built — the theme flips, nothing
 //     is edited, the focus stays on <body>, neither pane moves.
 //   - Control, no overlay (the session still live, nothing typed, block 109; CONTRACT §11 routeToSession, unchanged):
@@ -331,10 +332,8 @@ try {
       check(`${c.name}: the session's own ⌘B — nothing written with nothing selected, the session keeps the focus, neither pane moves`,
         setup && lines.length === 0 && /is-editing/.test(s1.focus) && still, detail);
     } else if (c.mode === 'preview') {
-      const seen = await onScreen(sess.startLine);
-      check(`${c.name}: 分栏 shown, the change lands in the block (line ${c.at}), the block on screen in both panes, the editor focused`,
-        setup && s1.mode === 'split' && lines.length === 1 && inBlock(lines[0]) && s1.focus === 'editor' && !s1.settings && seen.preview && seen.editor,
-        { ...detail, onScreen: seen });
+      check(`${c.name}: nothing (CONTRACT §12.11) — no line changes, 设置 stays open, still 预览, neither pane moves`,
+        setup && lines.length === 0 && s1.settings && s1.mode === 'preview' && still, detail);
     } else {
       check(`${c.name}: the change lands in the block (line ${c.at}), not line 1; the editor focused; neither pane moves`,
         setup && lines.length === 1 && inBlock(lines[0]) && s1.focus === 'editor' && !s1.settings && s1.mode === c.mode && still, detail);

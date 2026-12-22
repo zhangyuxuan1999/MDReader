@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
+import { search, searchKeymap, searchPanelOpen } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { commandKeymap, dedentListItem, deleteListMarkerBackward, indentListItem, keymapSignature } from '../src/editor/keymap';
 import { createFakeRegistry, installLayoutStubs } from './editor.helpers';
@@ -30,6 +31,33 @@ describe('commandKeymap', () => {
     const view = mdView('', 0);
     expect(bindings[0].run!(view)).toBe(true);
     expect(registry.ran).toEqual(['edit.bold']);
+  });
+
+  // CONTRACT §12.11: in 预览 no editor command may run (enabled() false), and a browser may leave the focus in the hidden
+  // editor. Its key must not then fall through to CodeMirror's own binding for it: Mod-f would open the search panel.
+  it('a command that may not run now still owns its key: consumed, not run, never handed on to CodeMirror\'s own Mod-f', () => {
+    const registry = createFakeRegistry();
+    let may = true;
+    registry.register({ id: 'edit.find', title: '查找', shortcut: 'Mod-f', scope: 'editor', run() {}, enabled: () => may });
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      state: EditorState.create({ doc: 'abc', extensions: [keymap.of(commandKeymap(registry)), search(), keymap.of(searchKeymap)] }),
+      parent,
+    });
+    // CodeMirror's Mod: ⌘ where it reads the platform as a Mac, else Ctrl (jsdom's navigator.platform is empty).
+    const mac = /Mac/.test(navigator.platform);
+    const modF = (): KeyboardEvent => new KeyboardEvent('keydown', { key: 'f', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    // Control: runnable, the command runs and CodeMirror's own Mod-f is not reached.
+    expect(runScopeHandlers(view, modF(), 'editor')).toBe(true);
+    expect(registry.ran).toEqual(['edit.find']);
+    expect(searchPanelOpen(view.state)).toBe(false);
+    may = false;
+    expect(runScopeHandlers(view, modF(), 'editor')).toBe(true);
+    expect(registry.ran).toEqual(['edit.find']);
+    expect(searchPanelOpen(view.state)).toBe(false);
+    view.destroy();
+    parent.remove();
   });
 
   it('keymapSignature changes only when editor-scope shortcuts change', () => {

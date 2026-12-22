@@ -2161,3 +2161,172 @@ describe('fix-session-3 — U13 Enter before whitespace, U14 leading blank lines
     }
   });
 });
+
+// ---------------------------------------------------------------- the link box loses the focus (2026-12-22)
+// The box (⌘K) goes when its input loses the focus, a URL nobody confirmed with it. Up to 0.3.0 it then always took the
+// focus and the selection back to the block. ⇧⌘P pressed in the box opened a palette without the keyboard (Escape did not
+// close it), and in 分栏 a press in the editor pane was undone: the next letter replaced the word selected in the preview.
+// Now the focus stays where it went, and the session ends as it does when the block itself loses the focus. Enter, Escape
+// and Tab, and a window that loses the focus, still give it back to the block.
+describe('the link box (⌘K): where the focus goes when it leaves the box, and an input method\'s keys in it', () => {
+  const TEXT = 'first\n\nmake a link here\n\n- [ ] task\n';
+  /** A session in the middle paragraph, "link" selected, its link box open with a URL typed and not confirmed. */
+  const openBox = (): { sim: Sim; w: HTMLElement; text: Text; input: HTMLInputElement } => {
+    installFakeExec();
+    const sim = setup(TEXT);
+    const w = sim.block(1);
+    const p = w.querySelector('p')!;
+    const text = p.firstChild as Text;
+    document.getSelection()!.removeAllRanges();   // (a browser's press collapses what another case left selected)
+    mousedown(p);
+    selectIn(text, 7, text, 11);
+    expect(key(p, 'k', ctrlKey('k')).defaultPrevented).toBe(true);
+    const box = sim.pv.el.querySelector<HTMLInputElement>('.mdr-preview__link-input input')!;
+    expect(document.activeElement).toBe(box);
+    box.value = 'https://not.confirmed/';
+    return { sim, w, text, input: box };
+  };
+  const boxOpen = (sim: Sim): boolean => sim.pv.el.querySelector('.mdr-preview__link-input') !== null;
+  /** Past the blur's setTimeout 0, short of the next frame. */
+  const tick = (): void => { vi.advanceTimersByTime(1); };
+  const expectBackInBlock = (sim: Sim, w: HTMLElement, what: string): void => {
+    expect(boxOpen(sim), what).toBe(false);
+    expect(sim.editing(), what).toBe(w);
+    expect(document.activeElement, what).toBe(w);
+    expect(String(document.getSelection()), what).toBe('link');
+  };
+
+  const elsewhere: Array<[string, (sim: Sim) => HTMLElement]> = [
+    ['the palette\'s field', () => document.body.appendChild(document.createElement('input'))],
+    ['the editor pane', () => {
+      const cm = document.createElement('div');
+      cm.setAttribute('contenteditable', 'true');
+      return document.body.appendChild(cm);
+    }],
+    ['a task box of another block', (sim) => sim.block(2).querySelector<HTMLInputElement>('input[type="checkbox"]')!],
+  ];
+  for (const [where, find] of elsewhere) {
+    it(`to ${where}: it stays there, the box and its URL go, and the session ends with its text written`, () => {
+      const { sim, text } = openBox();
+      text.data += '!';                          // a change of the block that no frame has written yet
+      input(text.parentElement!);
+      const to = find(sim);
+      to.focus();
+      expect(document.activeElement).toBe(to);
+      tick();
+      expect(document.activeElement).toBe(to);
+      expect(boxOpen(sim)).toBe(false);
+      expect(sim.editing()).toBeNull();
+      expect(sim.sessions.at(-1)).toEqual({ id: null });
+      expect(sim.text()).toBe(TEXT.replace('here', 'here!'));
+      sim.pump();
+      expect(document.activeElement).toBe(to);
+      expect(sim.editing()).toBeNull();
+    });
+  }
+
+  it('to nothing (a press on an empty spot: <body>): the session ends, as from the block', () => {
+    const { sim, input: box } = openBox();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);   // jsdom answers false whenever nothing is focused
+    box.blur();
+    tick();
+    expect(document.activeElement).toBe(document.body);
+    expect(boxOpen(sim)).toBe(false);
+    expect(sim.editing()).toBeNull();
+    expect(sim.text()).toBe(TEXT);
+  });
+
+  it('to the block (a press in it): the session goes on at the caret the press placed, the old selection is not put back', () => {
+    const { sim, w } = openBox();
+    const p = w.querySelector('p')!;
+    down(p);
+    w.focus();                                   // the browser's part of the press: the focus and the caret
+    caretAfterText(w, 'make');
+    tick();
+    up(p);
+    expect(boxOpen(sim)).toBe(false);
+    expect(sim.editing()).toBe(w);
+    expect(document.activeElement).toBe(w);
+    expect(document.getSelection()!.isCollapsed).toBe(true);
+    press(sim, 's');
+    frame();
+    expect(sim.text()).toBe(TEXT.replace('make', 'makes'));
+  });
+
+  it('to the block with no caret placed (a press on its own scrollbar, under a wide table or code): the selection from before the box is back, and the next letter replaces it', () => {
+    // As Chromium leaves it: no range at all, or one outside the block (where the box was).
+    for (const left of ['none', 'outside'] as const) {
+      const { sim, w } = openBox();
+      const sel = document.getSelection()!;
+      down(w);
+      w.focus();
+      sel.removeAllRanges();
+      if (left === 'outside') sel.collapse(sim.pv.el, 0);
+      tick();
+      up(w);
+      expectBackInBlock(sim, w, left);
+      press(sim, 'x');
+      frame();
+      expect(sim.text(), left).toBe(TEXT.replace('link', 'x'));
+      sim.pv.endEditSession();
+    }
+  });
+
+  it('Tab and Shift-Tab close it as Escape does: the focus and the selection back in the block, no link', () => {
+    for (const shiftKey of [false, true]) {
+      const { sim, w, input: box } = openBox();
+      expect(key(box, 'Tab', { shiftKey }).defaultPrevented).toBe(true);
+      tick();
+      expectBackInBlock(sim, w, shiftKey ? 'Shift-Tab' : 'Tab');
+      expect(sim.text()).toBe(TEXT);
+      sim.pv.endEditSession();
+    }
+  });
+
+  it('an input method composing in the box keeps its Enter, Escape and Tab: the box stays open, no link; the Enter after it applies what was typed', () => {
+    // Chromium and Firefox say isComposing; Safari sends the key after compositionend, with keyCode 229 only.
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }] as KeyboardEventInit[]) {
+      const { sim, w, input: box } = openBox();
+      box.value = 'www';                         // the letters typed so far
+      for (const k of ['Enter', 'Escape', 'Tab']) {
+        const what = `${k} ${JSON.stringify(ime)}`;
+        expect(key(box, k, ime).defaultPrevented, what).toBe(false);
+        tick();
+        expect(boxOpen(sim), what).toBe(true);
+        expect(document.activeElement, what).toBe(box);
+        expect(sim.editing(), what).toBe(w);
+      }
+      frame();
+      expect(sim.text()).toBe(TEXT);
+      box.value = 'https://www.example/';
+      expect(key(box, 'Enter').defaultPrevented).toBe(true);
+      tick();
+      expectBackInBlock(sim, w, 'the Enter after it');
+      frame();
+      expect(sim.text()).toBe(TEXT.replace('link', '[link](https://www.example/)'));
+      sim.pv.endEditSession();
+    }
+  });
+
+  it('control: Escape drops it and Enter applies it; both give the block the focus and the selection back', () => {
+    for (const k of ['Escape', 'Enter']) {
+      const { sim, w, input: box } = openBox();
+      expect(key(box, k).defaultPrevented).toBe(true);
+      tick();
+      expectBackInBlock(sim, w, k);
+      frame();
+      expect(sim.text(), k).toBe(k === 'Enter' ? TEXT.replace('link', '[link](https://not.confirmed/)') : TEXT);
+      sim.pv.endEditSession();
+    }
+  });
+
+  it('control: the window loses the focus (an app switch): the block has it, and the selection, for the return; no link', () => {
+    const { sim, w, input: box } = openBox();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    box.dispatchEvent(new FocusEvent('blur'));   // the window's blur: the box stays the document's active element
+    expect(document.activeElement).toBe(box);
+    tick();
+    expectBackInBlock(sim, w, 'window blur');
+    expect(sim.text()).toBe(TEXT);
+  });
+});

@@ -1,5 +1,6 @@
 // src/editor/toolbar.ts — header buttons bound to registry commands (SPEC §7, CONTRACT §2, §12.4).
-// Buttons are created once; labels/enabled state follow the registry via onChange. There is no native
+// Buttons are created once; labels/enabled state follow the registry via onChange (a command that may not run now —
+// enabled() false, an editor command in 预览, CONTRACT §12.11 — is aria-disabled, not `disabled`). There is no native
 // `title` anywhere in the bar: Chromium shows it about a second late (the user thought there were no
 // tooltips), so each command button carries data-tip / data-tip-key for the fast tooltip of
 // src/app/tooltip.ts, and aria-label keeps the combined text the title used to have.
@@ -156,7 +157,8 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
     // Keep the editor's focus when clicking (so editor commands act on the live selection).
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
-      // A− / A+ at a bound: aria-disabled, never `disabled`, so keyboard focus stays on the button.
+      // aria-disabled, never `disabled`, so keyboard focus stays on the button: A− / A+ at a bound, or a command that
+      // may not run now (an editor command in 预览).
       if (btn.getAttribute('aria-disabled') === 'true') return;
       const cmd = registry.get(id);
       if (cmd?.scope === 'editor' && extras.get(api)?.router?.(id)) return;
@@ -165,6 +167,20 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
     });
     buttons.set(id, btn);
     return btn;
+  };
+
+  /** aria-disabled (styled like :disabled in editor.css), never `disabled` for a registered command: `disabled` would
+   *  drop the keyboard focus of the button that has it (the one the user just pressed). Two reasons, kept apart so that
+   *  neither clears the other: A− / A+ at a size bound (showFontSize), and a command that may not run now (refresh:
+   *  enabled() false — an editor command in 预览, CONTRACT §12.11). */
+  const atBound = new Set<HTMLButtonElement>();
+  const unavailable = new Set<HTMLButtonElement>();
+  const markDisabled = (btn: HTMLButtonElement | undefined, reason: Set<HTMLButtonElement>, on: boolean): void => {
+    if (!btn) return;
+    if (on) reason.add(btn);
+    else reason.delete(btn);
+    if (atBound.has(btn) || unavailable.has(btn)) btn.setAttribute('aria-disabled', 'true');
+    else btn.removeAttribute('aria-disabled');
   };
 
   // The 字号 group: A−, this window's size, A+. The size is not a .mdr-toolbar__btn (refresh() must never
@@ -199,8 +215,8 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
       value.dataset.tip = label;
       value.setAttribute('aria-label', label);
     }
-    atBound(buttons.get('view.fontSmaller'), size <= min);
-    atBound(buttons.get('view.fontLarger'), size >= max);
+    markDisabled(buttons.get('view.fontSmaller'), atBound, size <= min);
+    markDisabled(buttons.get('view.fontLarger'), atBound, size >= max);
   };
 
   let tail = null as HTMLSpanElement | null;
@@ -278,7 +294,9 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
       if (tipKey) btn.dataset.tipKey = tipKey;
       else delete btn.dataset.tipKey;
       btn.setAttribute('aria-label', key ? `${title} (${key})` : title);
-      btn.disabled = !cmd || cmd.enabled?.() === false;
+      // Not registered: `disabled` (nothing to run, nothing to focus). Registered but not runnable now: aria-disabled.
+      btn.disabled = !cmd;
+      markDisabled(btn, unavailable, !!cmd && cmd.enabled?.() === false);
     }
   };
   refresh();
@@ -339,14 +357,6 @@ export const createToolbar: CreateToolbar = (parent, registry) => {
   });
   return api;
 };
-
-/** aria-disabled (styled like :disabled in editor.css) marks A− / A+ at a bound; `disabled` stays the
- *  registry's (refresh), and would drop the keyboard focus of the button the user just pressed. */
-function atBound(btn: HTMLButtonElement | undefined, on: boolean): void {
-  if (!btn) return;
-  if (on) btn.setAttribute('aria-disabled', 'true');
-  else btn.removeAttribute('aria-disabled');
-}
 
 /** Focuses the CodeMirror content unless focus is already inside the editor. */
 function focusEditor(doc: Document): void {

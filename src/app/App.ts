@@ -140,6 +140,10 @@ const MODE_SETTLE_FRACTION = 0.25;
  *  SYNC_RESUME_FRAMES frames. */
 const SYNC_QUIET_FRAMES = 2;
 const SYNC_RESUME_FRAMES = 20;
+/** CONTRACT §12.11: how long the toolbar waits before it shows that a preview-edit session in 预览 ended — a session
+ *  that resumes within this (inlineEdit's split, merge or undo inside it: teardown, the worker's answer, the new block
+ *  mounted) never blinks 加粗 … 链接 grey. */
+const SESSION_END_REFRESH_MS = 300;
 /** Input that ends a size change's restore chain at once, in every mode (its passes and, in 分栏, that wait; scroll sync
  *  follows as usual from there): the reader scrolls or touches a pane, or presses any key that is not a bare modifier —
  *  a chord too: ⌘↓, ⌘G, ⌘Z or a pasted ⌘V scroll the editor as much as PageDown or typing (fix2 round: the preview never
@@ -465,13 +469,36 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   // ---- construction order: bus, registry, theme, typography, layout → editor → preview → toc, sync, statusbar, toolbar,
   // palette → worker
   const bus = createBus();
-  const registry = createCommandRegistry();
+  // CONTRACT §12.11: every command's enabled() asks editorCommandHere (below) too, so the palette dims an editor command
+  // in 预览, the toolbar marks its button aria-disabled and registry.run refuses it; App's own routes (its key outside
+  // the editor, the native menu, the toolbar during a session) ask the rule first.
+  const registry = createCommandRegistry({ available: (c) => c.scope !== 'editor' || editorCommandHere(c.id) });
   const theme = createTheme();
   // CONTRACT §12.2: the stored reading typography is on <html> before anything is laid out — the preview reads its
   // metrics when it is created, CodeMirror measures its first lines with them.
   const typography = createTypography();
   const layout = createLayout(root);
   const { els } = layout;
+  /** Whether a preview-edit session is live and can be reached: previewEdit's answer once it exists (it is created
+   *  further down), and not while the palette is open (set below). */
+  let sessionLive = (): boolean => false;
+  /** CONTRACT §12.11: whether editor command `id` may act now. 编辑 and 分栏: always. 预览 is for reading: never, from
+   *  any path — except 加粗 / 斜体 / 行内代码 / 链接 while a preview-edit session is live, which go to the session (its
+   *  own formatting, on screen, as its ⌘B … do: the experimental 预览可编辑 keeps working as it did), and not while the
+   *  palette is open. Asked on every enabled(); registry.changed() (applyMode, onSession) has the toolbar and the keys
+   *  read it again. */
+  const editorCommandHere = (id: CommandId): boolean =>
+    layout.getMode() !== 'preview' || (SESSION_FORMAT_COMMANDS.has(id) && sessionLive());
+  /** In 预览 the toolbar's 加粗 … 链接 follow the session. A session that ends only to resume at once (Enter splitting
+   *  its block, a merge, a pasted paragraph, ⌘Z inside it: inlineEdit's teardown, then a session in the re-rendered
+   *  block once the worker has answered) would blink them grey for that gap, so a session's end is shown
+   *  SESSION_END_REFRESH_MS later, and not at all when a session starts meanwhile. Only the showing waits: enabled()
+   *  answers at once, so nothing runs in the gap (CONTRACT §12.11, review fix). */
+  let sessionEndRefresh: ReturnType<typeof setTimeout> | null = null;
+  const cancelSessionEndRefresh = (): void => {
+    if (sessionEndRefresh !== null) clearTimeout(sessionEndRefresh);
+    sessionEndRefresh = null;
+  };
 
   const editor: EditorApi = createEditor({ parent: els.editor, bus, registry, theme: theme.resolved() });
   let worker: WorkerClientApi | null = null; // assigned below; the preview only calls these from rAF callbacks
@@ -563,13 +590,26 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     read: readLocal,
     write: writeLocal,
     onToggle: (on) => setToolbarPreviewEdit(toolbar, on),
-    onSession: (active) => setStatusPreviewEditing(statusbar, active, PREVIEW_EDIT_T.editing),
+    onSession: (active) => {
+      setStatusPreviewEditing(statusbar, active, PREVIEW_EDIT_T.editing);
+      // In 预览 a session decides whether 加粗 … 链接 may act (editorCommandHere): the toolbar and the keys read it again
+      // — a session's start at once, its end a moment later (sessionEndRefresh).
+      cancelSessionEndRefresh();
+      if (layout.getMode() !== 'preview') return;
+      if (active) registry.changed();
+      else sessionEndRefresh = setTimeout(() => { sessionEndRefresh = null; registry.changed(); }, SESSION_END_REFRESH_MS);
+    },
     defaultOn: hooksEnabled,
     // Rule L4: the editing code could not be loaded (offline, a new deployment replaced the chunk): the switch stays off.
     onUnavailable: () => toast({ text: PREVIEW_EDIT_T.loadFailed, kind: 'error', timeoutMs: 6000 }),
     onLoading: onEditLoading,
     ...(hooksEnabled ? {} : { deferStart: whenFirstIdle }),
   });
+  // The palette has no route to a session: it runs a command with registry.run, on the hidden CodeMirror. So while it is
+  // open, 加粗 … 链接 are not available in 预览 either (listed dimmed, never run; the native menu's do nothing). A
+  // session can be live under it: for the tick before the block's focusout ends the session, and while the window has no
+  // focus (CONTRACT §12.11, review fix).
+  sessionLive = () => previewEdit.sessionActive() && !palette.isOpen();
 
   const recent = createRecentStore();
   const drafts = createDraftStore();
@@ -1066,6 +1106,10 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     // mirror. Put the remembered focus line back so both panes keep tinting the same line (CONTRACT §9).
     if (!initial) focusLine.reassert();
     if (plan && pos) restorePosition([{ pane: plan.follower, pos }], { follow: m === 'split', modeSwitch: true });
+    // CONTRACT §12.11: whether an editor command may act depends on the mode — the toolbar's buttons, the palette (when
+    // open) and the keys read it again, now (a session's end waiting to be shown is shown with it).
+    cancelSessionEndRefresh();
+    registry.changed();
     toolbar.setMode(m);
     statusbar.setMode(m);
     bus.emit('mode:changed', m);
@@ -1088,7 +1132,8 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   narrowMq?.addEventListener('change', onNarrowChange);
   // Overlay dismissal. Both listeners are cheap no-ops while the overlay is closed.
   const onDocKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') tocVis.closeOverlay();
+    // Not an input method's Escape, which drops the letters being composed wherever they are typed (229 alone: Safari).
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) tocVis.closeOverlay();
   };
   const onDocPointerDown = (e: Event): void => {
     if (!tocVis.overlayOpen()) return;
@@ -1659,6 +1704,13 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  (runShellCommand, which uses it once). */
   let settingsSession: HTMLElement | null = null;
   let paletteSession: HTMLElement | null = null;
+  /** The element focused as 设置 or the palette opens. In the link box of a session (⌘K, inlineEdit.ts), which sits beside
+   *  the session's block and goes away with the session, the block takes the focus first: the overlay then opens, records
+   *  and closes as from the block. */
+  const focusBeforeOverlay = (): Element | null => {
+    if (document.activeElement?.closest('.mdr-preview__link-input')) editingBlock()?.focus({ preventScroll: true });
+    return document.activeElement;
+  };
 
   /** Where the keyboard goes when 设置 or the command palette closes and the element focused before it opened cannot take
    *  it back (CONTRACT §12.6 (c); both refocus a focusable one themselves and leave a <body> focus on <body>). Mostly that
@@ -1673,8 +1725,8 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  next): the editor takes the focus, and when the palette's opening ended that block's session (paletteSession) §11's
    *  placement comes first (caretIntoBlock; a block re-rendered meanwhile is looked up by its data-id, and the command
    *  runs at the caret as before when the preview no longer shows it), so the command acts on that block and not at an
-   *  old caret off screen. 预览 hides the editor: nothing is focused and nothing moves (the palette runs a command where
-   *  it always did). */
+   *  old caret off screen. 预览 hides the editor and runs no editor command (CONTRACT §12.11: the palette lists them
+   *  dimmed and never runs one): nothing is focused and nothing moves. */
   const overlayFocusFallback = (prev: Element, editorCommand = false): void => {
     const hidden = layout.getMode() === 'preview';
     const block = previewBlockOf(prev);
@@ -1741,7 +1793,10 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   reg('view.toggleTheme', T.toggleTheme, 'Mod-Shift-l', toggleTheme);
   reg('view.palette', T.palette, 'Mod-Shift-p', () => {
     // Before the palette takes the focus, which ends a live session (an open palette keeps its record).
-    if (!palette.isOpen()) paletteSession = previewEdit.sessionActive() ? previewBlockOf(document.activeElement) : null;
+    if (!palette.isOpen()) {
+      const focused = focusBeforeOverlay();
+      paletteSession = previewEdit.sessionActive() ? previewBlockOf(focused) : null;
+    }
     palette.open();
   });
   reg('view.mountAll', T.mountAll, undefined, () => preview.mountAll());
@@ -1757,7 +1812,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     // The panel takes the focus, and its 行高 / 字体 relayout the preview: a live session's text goes to the source first.
     // The commit takes the focus from the session's block (Chromium drops the focus of an element the moment it stops
     // being editable), so the panel is told where the keyboard was (settingsPanel.ts open(focusBefore)).
-    const focused = document.activeElement;
+    const focused = focusBeforeOverlay();
     const live = previewEdit.sessionActive();
     previewEdit.commit();
     // An open panel keeps its first record and only takes the focus.
@@ -1769,15 +1824,15 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   reg('view.fontSmaller', TYPO_T.smaller, 'Mod--', () => typography.step(-1));
   // No shortcut: ⌘0 is 正文. The toolbar's number does the same.
   reg('view.fontReset', TYPO_T.reset, undefined, () => typography.resetWindow());
-  /** An editor-scope command that arrived from outside the editor — a native menu item, or its
-   *  shortcut pressed while the preview has focus. Those commands live in CodeMirror's keymap and
-   *  act on the view, so the editor has to be on screen and focused first; without this ⌘B in 预览
-   *  did nothing at all while the 格式 menu kept showing it as available. (Mod-f has always worked
-   *  this way: the preview evicts far-away blocks, so the browser's find would miss most of the
-   *  document — SPEC §13.) */
+  /** An editor-scope command that arrived from outside the editor — a native menu item, its shortcut pressed while the
+   *  focus is elsewhere (the preview, the TOC, the toolbar, <body>), a toolbar button during a session. Those commands
+   *  live in CodeMirror's keymap and act on the view, so the editor is focused first. (Mod-f works this way: the
+   *  preview evicts far-away blocks, so the browser's find would miss most of the document — SPEC §13.)
+   *  CONTRACT §12.11: in 预览 none of them acts (editorCommandHere; up to 0.3.0 it switched 预览 → 分栏 and acted
+   *  there), except 加粗 / 斜体 / 行内代码 / 链接 during a preview-edit session, which go to the session. */
   const runEditorCommand = (id: CommandId): void => {
+    if (!editorCommandHere(id)) return;
     if (previewEdit.sessionActive() && routeToSession(id)) return;
-    if (layout.getMode() === 'preview') setMode('split');
     editor.focus();
     registry.run(id);
   };
@@ -1787,7 +1842,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  user into the editor mid-sentence. ⌘B / ⌘I / ⌘E / ⌘K are the session's own keys: hand it the same
    *  keydown (true = handled). Anything else (标题, 查找, 跳转到行 …) lives in the editor: commit the
    *  session, put CodeMirror's caret into the block that was being edited (unless it already is), and let
-   *  the normal path run (false). */
+   *  the normal path run (false) — in 分栏 only: in 预览 such a command never gets here (CONTRACT §12.11). */
   let forwarding = false;
   const routeToSession = (id: CommandId): boolean => {
     const el = editingBlock();
@@ -1822,12 +1877,13 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  panel (设置… itself only focuses an open one). An editor command that arrives while 设置 or the palette is open
    *  after its opening ended a preview-edit session (settingsSession / paletteSession) acts on that session's block, as
    *  one chosen in the palette does (CONTRACT §12.6, fix round 3): §11's placement first (caretIntoBlock, the block
-   *  looked up by its data-id when it was re-rendered meanwhile), in every mode, since runEditorCommand shows the editor
-   *  (预览 → 分栏) before the command runs, as routeToSession places it for a live session. Before, the panel's close
-   *  left the focus on <body>, runEditorCommand found no session, and the command ran at CodeMirror's old caret — line 1
-   *  after opening a file — scrolling both panes to the top. */
+   *  looked up by its data-id when it was re-rendered meanwhile), as routeToSession places it for a live session. Before,
+   *  the panel's close left the focus on <body>, runEditorCommand found no session, and the command ran at CodeMirror's
+   *  old caret — line 1 after opening a file — scrolling both panes to the top. That is 分栏 and 编辑: an editor command
+   *  that may not act now (预览, CONTRACT §12.11) does nothing at all — 设置 stays open, no record is used. */
   const runShellCommand = (id: CommandId): void => {
     const editorScope = registry.get(id)?.scope === 'editor';
+    if (editorScope && !editorCommandHere(id)) return;
     const ended = editorScope && !previewEdit.sessionActive() ? overlaySessionBlock() : null;
     if (id !== 'view.settings') settings.close();
     if (!editorScope) {
@@ -1843,7 +1899,9 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     runEditorCommand(id);
   };
   /** CodeMirror's own history, for 编辑 → 撤销 / 重做 (electron/menu.mjs: Chromium's Redo command
-   *  cannot reach it, so the menu items are ours). 设置 closes first, as for runShellCommand. */
+   *  cannot reach it, so the menu items are ours). 设置 closes first, as for runShellCommand. In 预览 (CONTRACT §12.11,
+   *  decided) the items do what ⌘Z / ⇧⌘Z do there (historyOutside: no switch to 分栏, no focus, the quiet route with
+   *  预览可编辑 on); up to 0.3.0 they switched to 分栏 and focused the editor. */
   const runHistory = (cmd: typeof undo): void => {
     settings.close();
     // Inside a preview session the menu items do what ⌘Z / ⇧⌘Z do there (decision U1: the session flushes,
@@ -1859,7 +1917,10 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       }
       previewEdit.commit();
     }
-    if (layout.getMode() === 'preview') setMode('split');
+    if (layout.getMode() === 'preview') {
+      historyOutside(cmd === redo);
+      return;
+    }
     editor.focus();
     cmd(editor.view);
   };
@@ -1881,12 +1942,14 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   };
   /** Low finding: the editor-only shortcuts (标题 ⌘1–⌘6, 正文 ⌘0, 任务 ⌘⇧X, 查找 ⌘F, 跳转到行) pressed inside a
    *  preview session were silent no-ops. They stay editor-only — a session does not implement them — but
-   *  now say so: a short toast naming the command and how to get it (Esc, then the key works on the source).
+   *  now say so: a short toast naming the command and how to get it — in 分栏: Esc, then the key works on the source;
+   *  in 预览, which runs no editor command (CONTRACT §12.11): switch to 编辑 or 分栏.
    *  ⌘B / ⌘I / ⌘E / ⌘K are the session's own keys and are left to it. */
   const editableCommand = (id: CommandId, el: Element): boolean => {
     if (!previewEdit.sessionActive() || !els.preview.contains(el) || SESSION_FORMAT_COMMANDS.has(id)) return false;
     const title = registry.get(id)?.title ?? '';
-    toast({ text: `${title}${PREVIEW_EDIT_T.editorOnly}`, timeoutMs: 2400 });
+    const why = layout.getMode() === 'preview' ? PREVIEW_EDIT_T.editorOnlyPreview : PREVIEW_EDIT_T.editorOnly;
+    toast({ text: `${title}${why}`, timeoutMs: 2400 });
     return true;
   };
   const offShortcuts = installShortcuts(registry, window, { editorCommand: runEditorCommand, history: historyOutside, editableCommand });
@@ -2034,6 +2097,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       offCursor();
       focusLine.off();
       previewEdit.off();
+      cancelSessionEndRefresh();
       if (firstIdleTimer) clearTimeout(firstIdleTimer);
       afterFirstIdle = null;
       setToolbarEditorRouter(toolbar, null);

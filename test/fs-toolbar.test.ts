@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createToolbar, disposeToolbar, setToolbarFontSize, setToolbarTipKey } from '../src/editor/toolbar';
+import { createToolbar, disposeToolbar, setToolbarEditorRouter, setToolbarFontSize, setToolbarTipKey } from '../src/editor/toolbar';
 import { formatShortcut } from '../src/shared/keys';
 import { createFakeRegistry } from './editor.helpers';
 import type { CommandId } from '../src/shared/types';
@@ -174,6 +174,49 @@ describe('a key shown in a tip only (setToolbarTipKey: the desktop\'s 新建 ⌘
     expect(registry.ran).toEqual([]);
     click(btn('file.new'));
     expect(registry.ran).toEqual(['file.new']);
+  });
+});
+
+describe('a command that may not run now (enabled() false — an editor command in 预览, CONTRACT §12.11)', () => {
+  it('its button is aria-disabled, never `disabled` (it keeps the focus); it follows the registry; a click neither runs it nor reaches App\'s router', () => {
+    const { toolbar, registry, btn, click } = setup();
+    let may = false;
+    const routed: string[] = [];
+    setToolbarEditorRouter(toolbar, (id) => { routed.push(id); return false; });
+    registry.register({ id: 'edit.bold', title: '加粗', shortcut: 'Mod-b', scope: 'editor', run() {}, enabled: () => may });
+    expect(btn('edit.bold').getAttribute('aria-disabled')).toBe('true');
+    expect(btn('edit.bold').disabled).toBe(false);
+    expect(btn('edit.bold').getAttribute('aria-label')).toBe(`加粗 (${formatShortcut('Mod-b')})`);
+    btn('edit.bold').focus();
+    click(btn('edit.bold'));
+    expect(registry.ran).toEqual([]);
+    expect(routed).toEqual([]);
+    expect(document.activeElement).toBe(btn('edit.bold'));
+    // It may run now (App calls registry.changed(); here any registration notifies): live again.
+    may = true;
+    registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });
+    expect(btn('edit.bold').hasAttribute('aria-disabled')).toBe(false);
+    click(btn('edit.bold'));
+    expect(routed).toEqual(['edit.bold']);
+    expect(registry.ran).toEqual(['edit.bold']);
+    disposeToolbar(toolbar);
+  });
+
+  it('the two reasons are kept apart: a refresh never clears A− at its bound, leaving the bound never clears a command that may not run', () => {
+    const { toolbar, registry, btn } = setup();
+    setToolbarFontSize(toolbar, { size: 12, base: 16, min: 12, max: 32 });
+    registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });   // a refresh
+    expect(btn('view.fontSmaller').getAttribute('aria-disabled')).toBe('true');
+    let may = false;
+    registry.register({ id: 'view.fontSmaller', title: '减小字号', shortcut: 'Mod--', scope: 'global', run() {}, enabled: () => may });
+    expect(btn('view.fontSmaller').getAttribute('aria-disabled')).toBe('true');
+    setToolbarFontSize(toolbar, { size: 14, base: 16, min: 12, max: 32 });   // off the bound, still not runnable
+    expect(btn('view.fontSmaller').getAttribute('aria-disabled')).toBe('true');
+    may = true;
+    registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });
+    expect(btn('view.fontSmaller').hasAttribute('aria-disabled')).toBe(false);
+    expect(btn('view.fontSmaller').disabled).toBe(false);
+    disposeToolbar(toolbar);
   });
 });
 

@@ -9,13 +9,16 @@ import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/l
 import type { CommandRegistry } from '../shared/types';
 import { forEachSelectedLine, listMarkerWidth, markerDeleteStart, quotePrefixLength } from './commands';
 
-/** One binding per scope:'editor' command that has a shortcut; running goes through the registry. */
+/** One binding per scope:'editor' command that has a shortcut; running goes through the registry. The key is the
+ *  command's whether or not it may run now: a refused one (enabled() false — in 预览, CONTRACT §12.11, where a browser
+ *  may leave the focus in the hidden editor) is consumed too, never handed on to CodeMirror's own binding for the same
+ *  key (Mod-f: its search panel, Mod-Alt-g: its go-to-line dialog, Mod-i: selectParentSyntax). */
 export function commandKeymap(registry: CommandRegistry): KeyBinding[] {
   const out: KeyBinding[] = [];
   for (const c of registry.list()) {
     if (c.scope !== 'editor' || !c.shortcut) continue;
     const id = c.id;
-    out.push({ key: c.shortcut, run: () => registry.run(id), preventDefault: true });
+    out.push({ key: c.shortcut, run: () => { registry.run(id); return true; }, preventDefault: true });
   }
   return out;
 }

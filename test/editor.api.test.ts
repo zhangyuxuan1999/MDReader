@@ -320,4 +320,28 @@ describe('createEditor', () => {
     registry.run('edit.find');
     expect(editor.view.dom.querySelector('.cm-panel.cm-search')).not.toBeNull();
   });
+
+  it('an input method composing in 查找 or 替换 keeps its Escape: the panel stays, with the focus; the next Escape closes it', () => {
+    const { editor, registry } = setup('word');
+    const panel = (): Element | null => editor.view.dom.querySelector('.cm-panel.cm-search');
+    const send = (target: Element, init: KeyboardEventInit): KeyboardEvent => {
+      const e = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(e);
+      return e;
+    };
+    for (const name of ['search', 'replace']) {
+      registry.run('edit.find');
+      const field = panel()!.querySelector<HTMLInputElement>(`input[name=${name}]`)!;
+      field.focus();
+      // Chromium and Firefox say isComposing; Safari sends the key after compositionend, with keyCode 229 only.
+      for (const ime of [{ isComposing: true }, { keyCode: 229 }] as KeyboardEventInit[]) {
+        const what = `${name} ${JSON.stringify(ime)}`;
+        expect(send(field, ime).defaultPrevented, what).toBe(false);
+        expect(panel(), what).not.toBeNull();
+        expect(document.activeElement, what).toBe(field);
+      }
+      expect(send(field, {}).defaultPrevented, name).toBe(true);
+      expect(panel(), name).toBeNull();
+    }
+  });
 });

@@ -712,10 +712,11 @@ describe('createApp wiring', () => {
     expect(a.layout.getMode()).toBe('preview');
   });
 
-  it('an editor command the session does not implement commits it, then runs in the editor on that block', async () => {
+  // 分栏: in 预览 such a command does nothing at all since CONTRACT §12.11 (up to 0.3.0 it committed the session,
+  // switched to 分栏 and ran there) — see the 预览 half below and test/app.previewViewOnly.test.ts.
+  it('an editor command the session does not implement commits it, then runs in the editor on that block (分栏); in 预览 nothing happens', async () => {
     const a = await start();
     await a.loadText('one\n\ntwo', 'doc.md');
-    a.registry.run('view.mode.preview');
     editingSection(3, 1);
     a.bus.emit('previewEdit:session', { id: 1 });
     const p = hoisted.preview!;
@@ -724,21 +725,37 @@ describe('createApp wiring', () => {
       p.calls.push('end');
       a.bus.emit('previewEdit:session', { id: null });
     };
+    (document.activeElement as HTMLElement | null)?.blur();   // loadText focused the editor
     // 标题 1 via the shortcut path (focus outside the editor).
     key(document.body, { key: '1', code: 'Digit1', ctrlKey: true });
-    // routeToSession ends the session; the mode switch to split commits again (G16: unconditional, a no-op now).
-    expect(p.calls).toEqual(['end', 'end']);
+    // routeToSession ends the session; no mode switch.
+    expect(p.calls).toEqual(['end']);
     expect(a.layout.getMode()).toBe('split');
     // Applied to the block that was being edited (line 3), not to CodeMirror's stale caret line.
     expect(a.getText()).toBe('one\n\n# two');
+    // 预览: the same key during a session changes nothing — the session goes on, no switch to 分栏.
+    a.registry.run('view.mode.preview');
+    a.bus.emit('previewEdit:session', { id: 1 });
+    p.calls.length = 0;
+    key(document.body, { key: '2', code: 'Digit2', ctrlKey: true });
+    expect(p.calls).toEqual([]);
+    expect(a.layout.getMode()).toBe('preview');
+    expect(a.getText()).toBe('one\n\n# two');
   });
 
-  it('without a session the old behaviour stands: ⌘B in 预览 switches to split and runs in the editor', async () => {
+  it('without a session ⌘B in 预览 does nothing (CONTRACT §12.11: up to 0.3.0 it switched to 分栏 and ran there); in 分栏 it runs in the editor', async () => {
     const a = await start();
     await a.loadText('word', 'doc.md');
     a.registry.run('view.mode.preview');
+    (document.activeElement as HTMLElement | null)?.blur();
+    modKey(document.body, 'b');
+    expect(a.layout.getMode()).toBe('preview');
+    expect(a.getText()).toBe('word');
+    a.registry.run('view.mode.split');
+    (document.activeElement as HTMLElement | null)?.blur();
     modKey(document.body, 'b');
     expect(a.layout.getMode()).toBe('split');
+    expect(a.editor.hasFocus()).toBe(true);
     expect(a.getText()).toBe('****word');
   });
 
@@ -1060,7 +1077,9 @@ describe('createApp wiring', () => {
     let e = new KeyboardEvent('keydown', { key: '1', code: 'Digit1', ctrlKey: true, bubbles: true, cancelable: true });
     section.dispatchEvent(e);
     expect(e.defaultPrevented).toBe(true);
-    expect(root.textContent).toContain('标题 1：预览编辑中不可用，按 Esc 结束编辑后再按');
+    // In 预览, which runs no editor command (CONTRACT §12.11), the hint no longer says "Esc, then the key"; in 分栏 it
+    // still does (test/app.previewViewOnly.test.ts).
+    expect(root.textContent).toContain('标题 1：预览中不可用，请切换到编辑或分栏');
     expect(a.getText()).toBe(before);
     expect(a.layout.getMode()).toBe('preview');
     expect(p.calls).toEqual([]);                     // the session is not ended

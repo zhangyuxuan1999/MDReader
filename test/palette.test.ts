@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPalette, disposePalette, filterCommands, fuzzyScore, setPaletteFocusFallback } from '../src/editor/palette';
+import { createPalette, disposePalette, filterCommands, fuzzyScore, runnableFirst, setPaletteFocusFallback } from '../src/editor/palette';
 import { createToolbar, disposeToolbar, setToolbarTheme } from '../src/editor/toolbar';
 import { createFakeRegistry } from './editor.helpers';
 import type { Command } from '../src/shared/types';
@@ -28,6 +28,13 @@ describe('fuzzy matching', () => {
     expect(filterCommands(cmds, '保存').map((c) => c.id)).toEqual(['file.save']);
     expect(filterCommands(cmds, 'SAVE').map((c) => c.id)).toEqual(['file.save', 'file.saveAs']);
     expect(filterCommands(cmds, 'theme').map((c) => c.id)).toEqual(['view.toggleTheme']);
+  });
+
+  it('runnableFirst: the runnable commands first, then those whose enabled() is false, each group in its own order', () => {
+    expect(runnableFirst(cmds).map((c) => c.id)).toEqual(['file.save', 'file.saveAs', 'edit.bold', 'view.toggleTheme']);
+    expect(runnableFirst([cmds[3], cmds[0], cmds[2]]).map((c) => c.id)).toEqual(['file.save', 'edit.bold', 'view.toggleTheme']);
+    expect(runnableFirst(cmds.slice(0, 3))).toEqual(cmds.slice(0, 3));
+    expect(runnableFirst([])).toEqual([]);
   });
 });
 
@@ -349,6 +356,78 @@ describe('createPalette', () => {
     expect(registry.ran).toEqual([]);
   });
 
+  // CONTRACT §12.11: in 预览 every editor command is disabled; registered before the global ones, they would take the
+  // first entries, and Enter as the palette opens would do nothing.
+  it('lists a command that may not run now dimmed after the runnable ones, whatever the registry order; Enter runs the first entry; a change while open re-reads the list', () => {
+    const overlay = document.createElement('div');
+    document.body.appendChild(overlay);
+    const registry = createFakeRegistry();
+    let may = false;
+    registry.register({ id: 'edit.heading1', title: '标题 1', shortcut: 'Mod-1', scope: 'editor', run() {}, enabled: () => may });
+    for (const c of cmds) registry.register(c);
+    const palette = createPalette(overlay, registry);
+    const root = overlay.querySelector<HTMLElement>('.mdr-palette')!;
+    const input = root.querySelector<HTMLInputElement>('.mdr-palette__input')!;
+    const items = () => [...root.querySelectorAll<HTMLElement>('.mdr-palette__item')];
+    palette.open();
+    expect(items().map((li) => li.dataset.cmd)).toEqual(['file.save', 'file.saveAs', 'edit.bold', 'edit.heading1', 'view.toggleTheme']);
+    expect(items().map((li) => li.classList.contains('is-disabled'))).toEqual([false, false, false, true, true]);
+    expect(items()[0].classList.contains('is-active')).toBe(true);
+    // A query that finds only a disabled one lists it dimmed; Enter does nothing, the palette stays open.
+    input.value = '标题';
+    input.dispatchEvent(new Event('input'));
+    expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.heading1']);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(registry.ran).toEqual([]);
+    expect(palette.isOpen()).toBe(true);
+    // It may run now (App: the mode changed under the open palette): the list is read again, the query kept.
+    may = true;
+    registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });
+    expect(input.value).toBe('标题');
+    expect(items().map((li) => li.dataset.cmd)).toEqual(['edit.heading1']);
+    expect(items()[0].classList.contains('is-disabled')).toBe(false);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(registry.ran).toEqual(['edit.heading1']);
+    // Closed, a change re-reads nothing; the next open does.
+    may = false;
+    registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });
+    palette.open();
+    expect(items().map((li) => li.dataset.cmd).slice(0, 4)).toEqual(['file.save', 'file.saveAs', 'edit.bold', 'file.new']);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(registry.ran).toEqual(['edit.heading1', 'file.save']);
+    disposePalette(palette);
+  });
+
+  it('an input method composing in the field keeps its keys: Enter runs nothing, Escape does not close, ↑ ↓ do not move the highlight; the same keys after it act', () => {
+    // Chromium and Firefox say isComposing; Safari sends the key after compositionend, with keyCode 229 only.
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }] as KeyboardEventInit[]) {
+      const { palette, registry, input, items } = setup();
+      const send = (key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+        const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+        input.dispatchEvent(e);
+        return e;
+      };
+      const active = (): number => items().findIndex((li) => li.classList.contains('is-active'));
+      palette.open();
+      send('ArrowDown');
+      for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab']) {
+        const what = `${key} ${JSON.stringify(ime)}`;
+        expect(send(key, ime).defaultPrevented, what).toBe(false);
+        expect(palette.isOpen(), what).toBe(true);
+        expect(active(), what).toBe(1);
+        expect(registry.ran, what).toEqual([]);
+      }
+      const chosen = items()[1].dataset.cmd!;
+      expect(send('Enter').defaultPrevented).toBe(true);
+      expect(registry.ran).toEqual([chosen]);
+      expect(palette.isOpen()).toBe(false);
+      palette.open();
+      expect(send('Escape').defaultPrevented).toBe(true);
+      expect(palette.isOpen()).toBe(false);
+      disposePalette(palette);
+    }
+  });
+
   it('Escape closes, click runs, disabled items do not run', () => {
     const { palette, registry, input, items } = setup();
     palette.open();
@@ -375,7 +454,9 @@ describe('createToolbar', () => {
     expect(btn('file.save').getAttribute('aria-label')).toMatch(/^保存 \(.*S\)$/);
     expect(btn('file.save').hasAttribute('title')).toBe(false);   // the fast tooltip reads data-tip (CONTRACT §12.4)
     expect(btn('file.save').querySelector('svg')).not.toBeNull();
-    expect(btn('view.toggleTheme').disabled).toBe(true);
+    // Registered but enabled() false: aria-disabled, never `disabled` (focusable; CONTRACT §12.11). Not registered: disabled.
+    expect(btn('view.toggleTheme').getAttribute('aria-disabled')).toBe('true');
+    expect(btn('view.toggleTheme').disabled).toBe(false);
     expect(btn('view.mode.edit').disabled).toBe(true); // not registered yet
     registry.register({ id: 'view.mode.edit', title: '编辑', scope: 'global', run() {} });
     expect(btn('view.mode.edit').disabled).toBe(false);

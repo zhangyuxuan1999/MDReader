@@ -29,8 +29,10 @@ export const PREVIEW_EDIT_T = {
   on: '预览可编辑（实验性）：开',
   off: '预览可编辑：关',
   editing: '预览编辑',
-  /** Appended to a command title: an editor-only shortcut pressed inside a session (toast). */
+  /** Appended to a command title: an editor-only shortcut pressed inside a session (toast) in 分栏. */
   editorOnly: '：预览编辑中不可用，按 Esc 结束编辑后再按',
+  /** The same in 预览, which runs no editor command (CONTRACT §12.11): Esc and the key would do nothing there either. */
+  editorOnlyPreview: '：预览中不可用，请切换到编辑或分栏',
   /** Rule L4: the editing code (a chunk of its own) could not be loaded; the switch stays off. The browser does not
    *  fetch a failed dynamic import again, so only a reload (web) or a restart (desktop) helps. */
   loadFailed: '预览编辑功能加载失败，请刷新页面或重启应用后重试',

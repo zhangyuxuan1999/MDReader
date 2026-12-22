@@ -295,6 +295,12 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
 
   const view = new EditorView({ state: EditorState.create({ doc: '', extensions: extensions() }), parent });
   view.scrollDOM.addEventListener('scroll', scheduleScroll, { passive: true });
+  // An input method composing in a panel's field (查找, 替换) owns its Escape, which drops the letters typed so far. The
+  // search panel closed on it: CodeMirror leaves a composition's keys alone in the text, not in its panels (229 alone:
+  // Safari sends the key after the composition's end).
+  view.dom.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && (e.isComposing || e.keyCode === 229) && (e.target as Element).closest('.cm-panels')) e.stopPropagation();
+  }, true);
 
   /** Clamps a line number into [1, doc.lines]; returns 0 for anything that is not a finite number,
    *  so the public line-taking methods can no-op instead of throwing on NaN/undefined (fix round 3). */

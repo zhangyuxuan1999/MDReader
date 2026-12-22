@@ -26,7 +26,8 @@
 //      Space pages the preview. The same after a letter typed in the 3rd item of a 120-item list (round 2 sent the next
 //      keys to the list's end, both panes jumping about 2900 px). 标题 1 and 加粗 chosen in the palette from such a block
 //      change that block (its first line, or the caret's line when the session wrote), never line 1, and nothing jumps.
-//      预览 with 标题 1 is printed as INFO (not counted: 预览 keeps the palette's old way). ⌘Z puts the text back.
+//      预览 with 标题 1 is a counted check (CONTRACT §12.11): listed dimmed, Enter does nothing, the palette stays open
+//      (up to 0.3.0 an INFO line, not counted). ⌘Z puts the text back.
 //   5. 分栏 with the TOC closed, light and dark at 760×600, 1000×700 and 1440×900: App's panel hangs over the editor
 //      (12 px in from its left edge, 8 px under the toolbar), unclipped, and the preview's text column stays ≥ 60 %
 //      in view; one screenshot each.
@@ -737,7 +738,8 @@ try {
   for (const typed of [false, true]) {
     for (const cmd of ['标题 1', '加粗']) sessionCases.push({ kind: 'the palette (⇧⌘P)', mode: 'split', way: cmd, typed, cmd: true });
   }
-  // Not counted (lead, fix round 2: 预览 keeps what the palette did with an editor command): reported for the record.
+  // 预览 (CONTRACT §12.11, 2026-12-20): the palette lists an editor command dimmed and Enter does nothing. Up to 0.3.0 it ran
+  // at CodeMirror's caret on the hidden editor (fix round 2: kept, reported here as INFO, not counted).
   sessionCases.push({ kind: 'the palette (⇧⌘P)', mode: 'preview', way: '标题 1', typed: false, cmd: true, info: true });
   for (const c of sessionCases) {
     const { kind, mode, way, typed } = c;
@@ -795,7 +797,11 @@ try {
       const what = `${kind} ${way} in a live session in ${where} ${sessWhat}: the change lands on line ${typed ? sess.line + ' (the caret)' : sess.startLine + ' (the block\'s first)'}, not line 1; the editor has the focus; nothing jumps`;
       const detail = { ran, session: sess, changedLines: lines, after: r, from: s0, to: s1 };
       if (c.info) {
-        console.log(`INFO ${kind} ${way} in a live session in 预览 that wrote nothing (not counted; 预览 keeps the palette's old way): changed lines ${JSON.stringify(lines)}, focus ${r.focus}, caret line ${r.line} — ${JSON.stringify(detail)}`);
+        const dimmed = await page.evaluate(() => !!document.querySelector('.mdr-palette__item.is-active.is-disabled'));
+        ok(sess.editable && opened.open && ran === 'edit.heading1' && dimmed && r.overlay && /mdr-palette__input/.test(r.focus) && lines.length === 0,
+          `${kind} ${way} in a live session in 预览 ${sessWhat}: listed dimmed, Enter does nothing, the palette stays open (CONTRACT §12.11)`, detail);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(200);
       } else {
         ok(setup && ran === (way === '加粗' ? 'edit.bold' : 'edit.heading1') && lines.length === 1 && lines[0] === want && r.focus === 'editor' && still(s0, s1), what, detail);
       }

@@ -1,5 +1,7 @@
 // src/editor/palette.ts — command palette overlay (SPEC §7). Reads registry.list() on every open,
-// fuzzy (subsequence) matches over title + id, keyboard navigation, restores focus on close.
+// fuzzy (subsequence) matches over title + id, keyboard navigation, restores focus on close. A command that may not run
+// now (enabled() false: an editor command in 预览, CONTRACT §12.11) is listed dimmed after the runnable ones and never
+// runs; the list is read again when the registry changes while the palette is open (a mode chosen in the native menu).
 // The keyboard stays in the search field while the palette is open (CONTRACT §12.7, fix round 4e): Tab / Shift-Tab, ⌥ or
 // not, do nothing there, and a press inside the box anywhere but the field (an item, the list, the padding) is prevented,
 // so it never takes the focus — a click on an item still runs it, hover still moves the selection, the wheel and the
@@ -76,6 +78,16 @@ export function filterCommands(cmds: Command[], query: string): Command[] {
     .map((x) => x.c);
 }
 
+/** The runnable commands first, then those that may not run now (enabled() false), each group in its own order: the
+ *  first entry, Enter's target as the palette opens or a query narrows it, runs whenever the query matches a runnable
+ *  command (when it matches only dimmed ones, Enter does nothing). */
+export function runnableFirst(cmds: Command[]): Command[] {
+  const on: Command[] = [];
+  const off: Command[] = [];
+  for (const c of cmds) (c.enabled?.() === false ? off : on).push(c);
+  return off.length ? [...on, ...off] : cmds;
+}
+
 export const createPalette: CreatePalette = (parent, registry) => {
   const doc = parent.ownerDocument;
   const root = doc.createElement('div');
@@ -102,6 +114,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
 
   let items: Command[] = [];
   let active = 0;
+  let picked = false;   // the reader moved to the active entry (↑ ↓, the pointer); else it is only the first one
   let prevFocus: HTMLElement | null = null;
   let focusFallback: PaletteFocusFallback | null = null;
 
@@ -143,10 +156,27 @@ export const createPalette: CreatePalette = (parent, registry) => {
   };
 
   const filter = (): void => {
-    items = filterCommands(registry.list(), input.value);
+    items = runnableFirst(filterCommands(registry.list(), input.value));
     active = 0;
+    picked = false;
     render();
   };
+  // While open: what may run can change under it (the native menu's 分栏 / 预览, which leave the palette open). The entry
+  // the reader has chosen stays the chosen one; with none chosen it is the first again, one that runs. A change that
+  // shows nothing here (in 预览 the end of the session the palette was opened from: 加粗 … 链接 are dimmed already) leaves
+  // the list alone, or the entry under a resting pointer would become the chosen one.
+  const offRegistry = registry.onChange(() => {
+    if (root.hidden) return;
+    const next = runnableFirst(filterCommands(registry.list(), input.value));
+    const shown = (c: Command, i: number): boolean =>
+      c === items[i] && (c.enabled?.() === false) === list.children[i].classList.contains('is-disabled');
+    if (next.length === items.length && next.every(shown)) return;
+    const chosen = items[active];
+    items = next;
+    active = 0;
+    render();
+    setActive(picked ? Math.max(0, items.indexOf(chosen)) : 0);
+  });
 
   /** `editorCommand`: an editor-scope command runs next (runActive). */
   const close = (editorCommand = false): void => {
@@ -209,15 +239,18 @@ export const createPalette: CreatePalette = (parent, registry) => {
 
   input.addEventListener('input', filter);
   input.addEventListener('keydown', (e) => {
+    // An input method composing in the field owns its keys: Enter takes the letters typed so far, Escape drops them, ↑ ↓
+    // go through its candidates (229 alone: Safari sends the key after the composition's end).
+    if (e.isComposing || e.keyCode === 229) return;
     switch (e.key) {
-      case 'ArrowDown': setActive(active + 1); break;
-      case 'ArrowUp': setActive(active - 1); break;
+      case 'ArrowDown': picked = true; setActive(active + 1); break;
+      case 'ArrowUp': picked = true; setActive(active - 1); break;
       case 'Enter': runActive(); break;
       case 'Escape': close(); break;
-      // Tab / Shift-Tab stay in the field (header), ⌥Tab too (Chromium on macOS moves the focus on it); an IME
-      // composing text keeps its own keys, and with ⌘ or ⌃ the browser moves no focus.
+      // Tab / Shift-Tab stay in the field (header), ⌥Tab too (Chromium on macOS moves the focus on it); with ⌘ or ⌃ the
+      // browser moves no focus.
       case 'Tab':
-        if (e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229) return;
+        if (e.metaKey || e.ctrlKey) return;
         break;
       default: return;
     }
@@ -238,7 +271,9 @@ export const createPalette: CreatePalette = (parent, registry) => {
   // The pointer moves the selection so the :hover highlight and the Enter target are the same item.
   const onHover = (e: MouseEvent): void => {
     const i = indexOfItem(e.target);
-    if (i >= 0 && i !== active) setActive(i, false);
+    if (i < 0 || i === active) return;
+    picked = true;
+    setActive(i, false);
   };
   // A press inside the box takes the focus only in the field (header). Its contextmenu too: on macOS the default action
   // of a right press selects the word under the pointer, which takes the keyboard out of the field.
@@ -259,6 +294,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
       focusFallback = fn;
     },
     dispose() {
+      offRegistry();
       list.removeEventListener('click', onClick);
       list.removeEventListener('mousemove', onHover);
       list.removeEventListener('mouseover', onHover);

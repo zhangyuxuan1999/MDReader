@@ -144,7 +144,8 @@
   outline: 2px solid var(--mdr-accent);
   outline-offset: 1px;
 }
-/* aria-disabled: A− / A+ at a size bound (toolbar.ts keeps them focusable; their click does nothing). */
+/* aria-disabled: A− / A+ at a size bound, and an editor command's button in 预览 (CONTRACT §12.11); toolbar.ts keeps them
+   focusable, their click does nothing. */
 .mdr-toolbar__btn:disabled,
 .mdr-toolbar__btn[aria-disabled='true'] {
   opacity: 0.4;

@@ -263,11 +263,12 @@ try {
   const boldEnabledInPreview = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('edit.bold').enabled);
   const pvMode = await page.evaluate(() => document.querySelector('[data-mode]')?.dataset.mode);
   note(`in 预览 mode, ⌘B: Δversion=${pvDv}, registry log=${JSON.stringify(pvLog)}, menu item enabled=${boldEnabledInPreview}, mode now ${pvMode}`);
-  // FIXED (round 2): an editor-scope shortcut pressed outside the editor brings the editor back and
-  // runs the command (src/app/shortcuts.ts hooks.editorCommand → App.runEditorCommand), the way ⌘F
-  // always did. It used to do nothing at all while the 格式 menu kept showing ⌘B as available.
-  check('⌘B in 预览 mode runs the command exactly once and shows the editor',
-    pvDv === 1 && pvLog.length === 1 && pvLog[0] === 'edit.bold' && pvMode === 'split',
+  // CONTRACT §12.11 (2026-12-20): 预览 is for reading — an editor-scope shortcut pressed there does nothing: no switch to
+  // 分栏, no change (App.runEditorCommand refuses it before registry.run; were the focus left in the hidden editor, its
+  // keymap's registry.run would be refused, so the log may hold that one refused call). Fix round 2 up to 0.3.0: it
+  // brought the editor back (预览 → 分栏) and ran the command; before that it did nothing at all.
+  check('⌘B in 预览 mode does nothing and stays in 预览 (CONTRACT §12.11)',
+    pvDv === 0 && pvMode === 'preview' && pvLog.every((id) => id === 'edit.bold'),
     `Δversion=${pvDv}, log=${JSON.stringify(pvLog)}, mode=${pvMode}`);
   await page.evaluate(() => { window.__mdr.app.layout.setMode('split'); });
   await sleep(250);

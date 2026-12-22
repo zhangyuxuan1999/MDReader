@@ -6,11 +6,12 @@
 // scope:'editor' commands live in CodeMirror's keymap, so they only fire while CM has focus. With
 // focus anywhere else in the app (the preview pane, the TOC, the toolbar, the body) their keys used
 // to do nothing at all while the native menu kept showing them as available — press ⌘B in 预览 and
-// the app just sat there. Such a key is routed to `hooks.editorCommand(id)` instead, which App
-// answers by bringing the editor back on screen, focusing it and running the command (SPEC §13 asks
-// for exactly that for Mod-f: the preview evicts far-away blocks, so the browser's own find would be
-// useless there — it is now the same path for every editor command). Inside the editor and inside
-// text inputs the native / CodeMirror handling is left alone.
+// the app just sat there. Such a key is routed to `hooks.editorCommand(id)` instead (consumed first), which
+// App answers by focusing the editor and running the command (SPEC §13 asks for exactly that for Mod-f: the
+// preview evicts far-away blocks, so the browser's own find would be useless there — it is the same path for
+// every editor command). Since CONTRACT §12.11 that is 编辑 and 分栏: 预览 is for reading and App runs none
+// of them there (the key is consumed all the same, so on macOS it never reaches the menu's item either).
+// Inside the editor and inside text inputs the native / CodeMirror handling is left alone.
 //
 // Two more hooks for in-preview editing (CONTRACT §11, decisions U2 and the low finding "editor-only
 // shortcuts do nothing inside a preview session"):

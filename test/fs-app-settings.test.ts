@@ -704,23 +704,43 @@ describe('opening and closing 设置', () => {
     }
   });
 
-  // Lead's decision (fix round 2): 预览 keeps what the palette did with an editor command before — CodeMirror's command
-  // runs at its own caret on the hidden editor (0.2.1 and round 1 alike). Pinned so it changes only on purpose.
-  it('预览: an editor command from a session block moves neither the caret nor the focus (the command runs where it always did)', async () => {
+  // Lead's decision (fix round 2) was: 预览 keeps what the palette did with an editor command before — CodeMirror's command
+  // runs at its own caret on the hidden editor. Changed on purpose (CONTRACT §12.11, 2026-12-20, the user's decision): 预览
+  // runs no editor command — the palette lists 标题 1 dimmed and Enter on it does nothing.
+  it('预览: an editor command chosen in the palette from a session block does nothing — no caret move, no change, the palette stays open', async () => {
     const { a } = await overlayFromSession('preview', { caret: OUTSIDE, overlay: 'palette' });
     const seen = watchDispatch(a);
     choose('标题 1', 'edit.heading1');
-    expect(document.activeElement).toBe(document.body);
-    expect(seen.filter((t) => !t.changes)).toEqual([]);
-    expect(a.getText()).toBe('Title\n\nhello world\n');
+    expect(root.querySelector<HTMLElement>('.mdr-palette__item.is-active')!.classList.contains('is-disabled')).toBe(true);
+    expect(root.querySelector<HTMLElement>('.mdr-palette')!.hidden).toBe(false);
+    expect(document.activeElement).toBe(paletteInput());
+    expect(seen).toEqual([]);
+    expect(a.getText()).toBe(TEXT);   // before: 'Title…' — 标题 1 toggled line 1, CodeMirror's caret
+    expect(a.layout.getMode()).toBe('preview');
   });
 
   // v2:surface C (older than round 2): on the desktop, a menu item clicked while 设置 was open reached runShellCommand, which
   // closed the panel (the focus to <body>); runEditorCommand then found no session, and the command ran at CodeMirror's
   // old caret — line 1 after opening a file — scrolling both panes to the top. App's native-command entry: the bridge's
   // onCommand (src/app/native.ts installNative → runShellCommand), driven as in test/native.wiring.test.ts.
-  it('the native menu\'s 标题 1 while 设置 or the palette is open after its opening ended a session that wrote nothing: the caret goes to the block\'s first line without a scroll, then the editor has the focus and the change lands there (分栏; 预览 turns 分栏 first, as for any editor command from the menu)', async () => {
-    for (const mode of ['split', 'preview'] as const) {
+  // 预览: up to 0.3.0 the menu's editor command turned 分栏 first and then acted the same way; since CONTRACT §12.11 it does
+  // nothing there — 设置 or the palette stays open, the caret stays, the document too.
+  it('the native menu\'s 标题 1 while 设置 or the palette is open after its opening ended a session that wrote nothing: the caret goes to the block\'s first line without a scroll, then the editor has the focus and the change lands there (分栏; in 预览 nothing happens)', async () => {
+    for (const overlay of ['settings', 'palette'] as const) {
+      const what = `preview ${overlay}`;
+      const { a } = await overlayFromSession('preview', { caret: OUTSIDE, overlay, desktop: true });
+      const seen = watchDispatch(a);
+      const focus = document.activeElement;
+      bridge!.emitCommand('edit.heading1');
+      if (overlay === 'settings') expect(panel(), what).not.toBeNull();
+      else expect(root.querySelector<HTMLElement>('.mdr-palette')!.hidden, what).toBe(false);
+      expect(document.activeElement, what).toBe(focus);
+      expect(a.getText(), what).toBe(TEXT);
+      expect(a.layout.getMode(), what).toBe('preview');
+      expect(seen, what).toEqual([]);
+      stop();
+    }
+    for (const mode of ['split'] as const) {
       for (const overlay of ['settings', 'palette'] as const) {
         const what = `${mode} ${overlay}`;
         const { a } = await overlayFromSession(mode, { caret: OUTSIDE, overlay, desktop: true });
