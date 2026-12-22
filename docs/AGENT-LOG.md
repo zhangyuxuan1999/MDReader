@@ -4062,3 +4062,16 @@ lead 的前置工作（2026-11-20T03:10:26Z）：
 - · lead 2026-12-22T16:14Z — tsc 0。单元测试 174 个文件：168 个分 5 份同时跑（7 分钟），6524 过，6 个预期失败，4 条失败；v5-rev-serial 单独跑，83 过、1 条失败。这 5 条都是测试自带的计时要求没达到，当时别的项目在编译，负载 50–100；它们量的代码（serialize.ts、fidelity.ts）和 0.3.1 逐字相同。逐条查过：serialize.listcache、r5-ca-diff、r6-fr-diff 在临时副本里只放宽时间上限，8/8、1/1、1/1；fix2-s2-serialize 换成只算 CPU 时间，66/66；v5-rev-serial 的 J20「$」（长度 4 倍，耗时要小于 8 倍）按 CPU 时间量了 4 次，3 次过，1 次是 8.4 倍。
 - · lead 2026-12-22T16:14Z — 没试过：改后的代码没有在 Chrome、Safari 里用真实按键再试，也没有再用真的输入法试。5 个文档测试要在写完这几行之后逐个跑，结果记在共享笔记的 outside-press-handover.md。没提交，没发布，等用户说。
 - 需要做什么 agent：无。
+
+## 当前运行：0.3.2 发布（2026-12-22，lead 亲自执行，worktree gifted-lamport-0c5aa6）
+
+- · lead 2026-12-22T17:50Z — 用户原话「发布新版」，回答的是「要把这两处修复发布成新版吗？」；问之前列明了要做的事：升版本号、并入 main、推送 GitHub、更新网页、备份旧版后换掉「应用程序」里的那一份。版本号 0.3.1 → 0.3.2（只有修复，没有新功能；只改 package.json 第 4 行与 package-lock.json 第 3、9 行），提交 bac6933「MDReader 0.3.2」。带出去的是 30cff6b（命令面板的高亮不再跳到没动过的鼠标下面）和 d0c66c0（系统的文本替换不再写进别的段落；链接框总是整个在预览里）。没有用 agent，和前两次发布一样由 lead 用命令做。
+- · lead 2026-12-22T17:52Z — 发布前检查，都通过：比 0.3.1 新增的 635 行（不算空行）里没有密钥、令牌、邮箱和个人路径；test/fixtures、src/shared、electron 没有改动；src/editor 不引用 src/app；产品代码里没有遗留的调试输出和测试钩子。从提交本身导出（git archive）后 tsc 0、vite build 成功，184 个文件与工作树的构建 sha256 全同。全量单测没有再跑：上一节跑全量之后，src、test、electron 里没有文件变过，只多了版本号。改动的产品代码（6 个文件，新增 72 行）是发布之后才重读的，没有发现问题；按 0.3.1 的步骤应该在发布前读，这次漏了，后补。
+- · lead 2026-12-22T17:53Z — 发布前先在这份构建上跑了要在线上跑的三组检查（无头 Chromium）：16 + 6 + 16 项全过。又把它放进桌面外壳，给后台窗口发真实按键：17 种情况都没有出现系统的替换气泡，文字都没有写错地方。
+- · lead 2026-12-22T17:53Z — 主目录 git merge --ff-only：main bfe6e87 → bac6933（主目录那 21 张旧截图没动）。git push origin main：GitHub 上 refs/heads/main = bac6933。
+- · lead 2026-12-22T17:54Z — 网页：wrangler 4.167.0 deploy 上传 15 个新文件（168 个已有），Current Version ID c11d1c36-2094-4680-ae90-5d85a52f060b。要回滚就回到 0.3.1 的 e41f8f44-0cbe-4b5a-8cd7-34b77751987d，命令在共享笔记文件夹（side-session-notes/local_6b107e4a…）的 release-0.3.2/rollback.txt。线上核对：能访问的 183 个文件 sha256 都与检查过的构建相同；/assets/ 缓存一年，首页 max-age=0。同样三组检查在线上页面又跑一遍，全过：上次发布用的 16 项；这次两处修复的 6 项（9 个输入处都关掉了系统替换，链接框在右边缘和最后一行都整个在预览里，结束后段落上不留东西）；palette-pointer.mjs 16 项（0.3.1 的线上页面有 9 项不过）。
+- · lead 2026-12-22T17:56Z — 上一节里 5 条因为计时没过的测试，趁发布时按原样又跑了一遍（5 个文件同时跑，负载 33–61，别的项目还在编译）：每个文件还是 1 条没过。serialize.listcache（60 秒）、r5-ca-diff（100 秒）、r6-fr-diff（120 秒）、v5-rev-serial（20 秒）是超时，fix2-s2-serialize 是 2057 毫秒、要求 1500 以内；其余的都过。放宽时限或按 CPU 时间量的结果见上一节。机器空下来以后按原样再跑，还没做。
+- · lead 2026-12-22T18:01Z — 桌面版：npm run app:build 得到 0.3.2，ad-hoc 签名，codesign --verify 通过；app.asar 里 dist 的 184 个文件与检查过的构建相同，electron 与仓库相同。装之前用 verify-packaged.mjs（临时配置目录）试跑了三次。第一次停在第 7 段：要用的大样本 test-data/large.md 被我测完删掉了；这次还有一条不过，「没看到 render worker 的请求」，但同一次里 worker 渲染的内容都在，脚本是窗口出来以后才开始记录请求的，当时负载 60 左右，多半是记录晚了，后两次都看到了。第二次 53 过、1 条不过：第一次留下的进程还在。清掉以后第三次从头跑，54 过、0 失败，35 秒。
+- · lead 2026-12-22T18:02Z — 安装：node scripts/install-app.mjs（不带 --set-default，18:01:36Z–18:02:36Z）。旧版 0.3.1 备份为 MDReader-0.3.1-2026-12-22.zip（unzip -t 无错，已移到主目录 release/backup/）；/Applications/MDReader.app 现在是 0.3.2（codesign 通过，内容核对同上）；构建产物已被脚本删除，LaunchServices 里只有 /Applications 这一个包；.md 的默认打开方式本来就是 MDReader，没改。0.3.2 的 dmg 和 blockmap 移到主目录 release/。
+- 没做：装好的那一份没有打开过（按规矩不启动它）；新版没有在 Chrome、Safari 里用真实按键或真的输入法试过；线上页面只用 Chromium 核对，Safari 和 Firefox 没有。
+- ✅ lead 2026-12-22T18:04Z — 0.3.2 发布完成。写完本节后逐个重跑五个文档测试，通过后把本节提交为「Record the 0.3.2 release in the agent ledger」并推送。需要做什么 agent：无。
