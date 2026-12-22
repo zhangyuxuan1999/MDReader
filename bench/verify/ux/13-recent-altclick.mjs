@@ -150,7 +150,7 @@ await step('Palette: hovering an item makes it the active target (mouse + keyboa
   await page.waitForSelector('.mdr-palette:not([hidden])');
   await page.keyboard.type('标题');
   const box = await page.locator('.mdr-palette__item').nth(3).boundingBox();
-  await page.mouse.move(box.x + 30, box.y + box.height / 2);
+  for (const x of [28, 30]) await page.mouse.move(box.x + x, box.y + box.height / 2);   // it moves: at rest it chooses nothing (CONTRACT §12.12)
   await sleep(100);
   const active = await page.evaluate(() => document.querySelector('.mdr-palette__item.is-active .mdr-palette__title')?.textContent);
   const hovered = await page.evaluate(() => document.querySelectorAll('.mdr-palette__item')[3].querySelector('.mdr-palette__title').textContent);

@@ -61,7 +61,7 @@ function modTab(init: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; 
 }
 /** Tab with ⌘ or ⌃ (Shift or not): Chromium moves no focus on them, so the traps leave them alone. */
 const CMD_CTRL_TABS = [{ metaKey: true }, { ctrlKey: true }, { metaKey: true, shiftKey: true }, { ctrlKey: true, shiftKey: true }];
-const press = (el: Element, type: 'mousedown' | 'contextmenu' | 'mouseup' | 'click' | 'mousemove' | 'mouseover', button = 0): MouseEvent => {
+const press = (el: Element, type: 'mousedown' | 'contextmenu' | 'mouseup' | 'click', button = 0): MouseEvent => {
   const e = new MouseEvent(type, { bubbles: true, cancelable: true, button });
   el.dispatchEvent(e);
   return e;
@@ -234,10 +234,9 @@ describe('the palette: the keyboard stays in the search field', () => {
     expect(p.ran).toEqual([]);
   });
 
-  it('a click on an item still runs it (and closes the palette); hover still moves the selection', () => {
+  it('a click on an item still runs it (and closes the palette); the pointer moving over the list still moves the selection', () => {
     const p = setup();
-    press(p.items()[2], 'mouseover');
-    press(p.items()[2], 'mousemove');
+    for (const screenY of [200, 201]) p.items()[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, screenY }));
     expect(p.items().findIndex((li) => li.classList.contains('is-active'))).toBe(2);
     const item = p.items()[1];
     press(item, 'mousedown');

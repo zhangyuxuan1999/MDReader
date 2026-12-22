@@ -85,14 +85,149 @@ describe('createPalette', () => {
     expect(document.activeElement).toBe(editorFocus);
   });
 
-  it('hovering an item makes it the Enter target', () => {
-    const { palette, registry, input, items } = setup();
-    palette.open();
-    expect(items()[0].classList.contains('is-active')).toBe(true);
-    items()[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-    expect(items().map((li) => li.classList.contains('is-active'))).toEqual([false, false, true, false]);
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    expect(registry.ran).toEqual(['edit.bold']);
+  describe('the pointer', () => {
+    /** The pointer at a place on the screen, over `el`: what the browser sends when it moved there, and also when `el`
+     *  came to lie under it at rest (Chromium: a mouseover; Safari: a mousemove too). */
+    const at = (y: number, el: Element): void => {
+      for (const type of ['mouseover', 'mousemove']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX: 400, screenY: y }));
+    };
+    const key = (input: HTMLElement, k: string): void => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    };
+    const type = (input: HTMLInputElement, text: string): void => {
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+    };
+    const active = (items: () => HTMLElement[]): number[] => items().flatMap((li, i) => (li.classList.contains('is-active') ? [i] : []));
+
+    it('moving to an item makes it the Enter target', () => {
+      const { palette, registry, input, items } = setup();
+      palette.open();
+      expect(active(items)).toEqual([0]);
+      at(200, items()[1]);
+      at(201, items()[2]);
+      expect(active(items)).toEqual([2]);
+      key(input, 'Enter');
+      expect(registry.ran).toEqual(['edit.bold']);
+    });
+
+    it('at rest it chooses nothing: not as the palette opens over it, nor as letters filter the list, nor as ↑ ↓ move on', () => {
+      const { palette, registry, input, items } = setup();
+      palette.open();
+      at(200, items()[2]);
+      expect(active(items)).toEqual([0]);
+      type(input, 'save');
+      at(200, items()[1]);
+      expect(active(items)).toEqual([0]);
+      key(input, 'Enter');
+      expect(registry.ran).toEqual(['file.save']);
+
+      palette.open();
+      at(200, items()[3]);
+      for (const [k, want] of [['ArrowDown', 1], ['ArrowDown', 2], ['ArrowUp', 1]] as const) {
+        key(input, k);
+        at(200, items()[3]);
+        expect(active(items), k).toEqual([want]);
+      }
+      key(input, 'Enter');
+      expect(registry.ran).toEqual(['file.save', 'file.saveAs']);
+    });
+
+    it('the entry it moved to is the target until the next letter: the first match again, until it moves again', () => {
+      const { palette, input, items } = setup();
+      palette.open();
+      at(200, items()[2]);
+      at(201, items()[2]);
+      expect(active(items)).toEqual([2]);
+      type(input, 'e');
+      at(201, items()[2]);
+      expect(active(items)).toEqual([0]);
+      at(202, items()[2]);
+      expect(active(items)).toEqual([2]);
+    });
+
+    it('its first event after the palette opened, or after it left the palette, only says where it rests', () => {
+      const { palette, root, items } = setup();
+      palette.open();
+      at(200, items()[1]);
+      at(210, items()[1]);
+      expect(active(items)).toEqual([1]);
+      // It moved while the palette was closed; the next opening finds it elsewhere.
+      palette.close();
+      palette.open();
+      at(300, items()[3]);
+      expect(active(items)).toEqual([0]);
+      // To the menu bar, a question above the palette or another window, and back over the list.
+      root.dispatchEvent(new MouseEvent('mouseleave'));
+      at(400, items()[2]);
+      expect(active(items)).toEqual([0]);
+      at(401, items()[2]);
+      expect(active(items)).toEqual([2]);
+    });
+
+    it('the wheel turned over the list chooses the entry that comes under it; ↑ ↓ scrolling the list do not', () => {
+      const { palette, root, input, items } = setup();
+      const list = root.querySelector<HTMLElement>('.mdr-palette__list')!;
+      palette.open();
+      at(200, items()[1]);
+      list.scrollTop = 33;
+      at(200, items()[2]);
+      expect(active(items)).toEqual([2]);
+      for (const li of items()) li.scrollIntoView = () => { list.scrollTop = 66; };
+      key(input, 'ArrowDown');
+      expect(list.scrollTop).toBe(66);
+      at(200, items()[1]);
+      expect(active(items)).toEqual([3]);
+    });
+
+    it('the list starts at its top when the palette opens and at every letter: the first entry, the target, shows', () => {
+      const { palette, root, input, items } = setup();
+      const list = root.querySelector<HTMLElement>('.mdr-palette__list')!;
+      palette.open();
+      at(200, items()[1]);
+      list.scrollTop = 66;
+      at(200, items()[3]);
+      expect(active(items)).toEqual([3]);
+      type(input, 'e');
+      expect(list.scrollTop).toBe(0);
+      at(200, items()[1]);   // the list went back by itself, the pointer still rests
+      expect(active(items)).toEqual([0]);
+      list.scrollTop = 66;
+      palette.close();
+      palette.open();
+      expect(list.scrollTop).toBe(0);
+    });
+
+    it('a click at rest runs the entry; a dimmed one it only highlights, and Enter does nothing there', () => {
+      const { palette, registry, input, items } = setup();
+      palette.open();
+      at(200, items()[3]);
+      items()[3].dispatchEvent(new MouseEvent('click', { bubbles: true, screenX: 400, screenY: 200 }));
+      expect(palette.isOpen()).toBe(true);
+      expect(active(items)).toEqual([3]);
+      key(input, 'Enter');
+      expect(registry.ran).toEqual([]);
+      items()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, screenX: 400, screenY: 200 }));
+      expect(registry.ran).toEqual(['file.saveAs']);
+      expect(palette.isOpen()).toBe(false);
+    });
+
+    it('the entry it chose stays chosen when the list is read again (a mode chosen in the native menu)', () => {
+      const { palette, root, registry, items } = setup();
+      const chosen = () => root.querySelector<HTMLElement>('.is-active')!.dataset.cmd;
+      palette.open();
+      at(200, items()[2]);
+      at(201, items()[2]);
+      registry.register({ id: 'file.new', title: '新建', scope: 'global', run() {} });
+      expect(items().map((li) => li.dataset.cmd)).toEqual(['file.save', 'file.saveAs', 'edit.bold', 'file.new', 'view.toggleTheme']);
+      expect(chosen()).toBe('edit.bold');
+      palette.close();
+      palette.open();
+      items()[4].dispatchEvent(new MouseEvent('click', { bubbles: true }));   // dimmed: chosen, not run
+      registry.register({ id: 'file.open', title: '打开', scope: 'global', run() {} });
+      expect(items()).toHaveLength(6);
+      expect(chosen()).toBe('view.toggleTheme');
+    });
   });
 
   /** A CodeMirror-shaped focus target (the editor's fallback). */

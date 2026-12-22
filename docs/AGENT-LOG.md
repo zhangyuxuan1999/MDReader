@@ -4034,3 +4034,19 @@ lead 的前置工作（2026-11-20T03:10:26Z）：
 - · lead 2026-12-22T03:52Z — 桌面版：npm run app:build 得到 0.3.1，ad-hoc 签名，codesign --verify 通过；app.asar 里 dist 的 184 个文件与检查过的构建相同，electron 与仓库相同。装之前用 verify-packaged.mjs（MDR_APP 指向新打的包，临时配置目录）试跑：54 过、0 失败。node scripts/install-app.mjs（不带 --set-default，03:51:39Z–03:51:55Z）：旧版 0.3.0 备份为 MDReader-0.3.0-2026-12-22.zip（unzip -t 无错，已移到主目录 release/backup/）；/Applications/MDReader.app 现在是 0.3.1（codesign 通过，内容核对同上）；构建产物已被脚本删除，LaunchServices 里只有 /Applications 这一个包；.md 的默认打开方式本来就是 MDReader，没改。0.3.1 的 dmg 和 blockmap 移到主目录 release/。
 - 没做：装好的那一份没有打开过（按规矩不启动它）；真的拼音输入法没有试过（组字都是模拟的）；线上页面只用 Chromium 核对，Safari 和 Firefox 没有。
 - ✅ lead 2026-12-22T03:52:27Z — 0.3.1 发布完成。写完本节后逐个重跑五个文档测试，通过后把本节提交为「Record the 0.3.1 release in the agent ledger」并推送。需要做什么 agent：无。
+
+## 当前运行：真的拼音输入法核对（2026-12-22，Gemini Neon，任务书由 worktree gifted-lamport-0c5aa6 写）
+
+- · lead 2026-12-22T05:00Z — 会话 local_9a945309，工作树 gifted-lamport-0c5aa6。用户原话「写任务书」，回答的是「真的拼音输入法，要让 Gemini 核对一遍吗？」。任务书是 .claude/briefs/gemini-pinyin-ime.md，配套小工具在 .claude/briefs/gemini-pinyin/（两样都不进 git），共享笔记文件夹（side-session-notes/local_6b107e4a…）的 gemini-pinyin-2026-12-22/ 里各有一份。核对的是已发布的 0.3.1：Chrome 和 Safari 开线上页面，桌面版用 bfe6e87 的正式构建加临时配置目录。内容是对照页 T1–T7 和检查项 A1–F6。
+- · lead 2026-12-22T05:00Z — 任务书的步骤先自己走过：无头 Chromium 开线上页面，组字用 CDP 模拟，按任务书的顺序从 A1 到 F6 都符合写的预期；「准备」里的命令在临时目录里跑通，构建出的 index.html 与线上相同；读状态的小工具在 Chrome 159（无头）和桌面版上各试过。没试过的：发真实按键、切到别的输入法、在 Safari 里读状态，这些由 Gemini 做。
+- · lead 2026-12-22T05:00Z — 顺手发现，没改，已问用户：命令面板打开时，鼠标如果正好停在列表的位置，没动鼠标高亮也会跳到鼠标下面那一条（palette.ts 的 mouseover 监听）。线上页面实测：打「di」回车，执行的是鼠标下面的「行内代码」，不是第一条「加粗」。这段代码 0.2.1 起就有。
+- 需要做什么 agent：Gemini Neon（用户转交，单独一个新会话）按任务书核对，报告写到 /tmp/gemini-mdreader-ime/report.md。用户说做完后，由本会话读报告、记结果。
+
+## 当前运行：命令面板的高亮不再跟着没动过的鼠标走（2026-12-22，0.3.1 之后，lead 亲自做，worktree gifted-lamport-0c5aa6）
+
+- · lead 2026-12-22T06:21Z — 会话 local_9a945309。用户原话「改掉」，回答的是「命令面板的高亮会跳到没动过的鼠标下面那条，要改掉吗？」。没有派 agent。改了 src/editor/palette.ts 和 src/styles/editor.css：鼠标真的动了，或滚轮滚动了列表，高亮才跟过去；打开面板、打字筛选、按 ↑ ↓ 时停着的鼠标不算；每次打开和每打一个字，列表回到开头；点变灰的条目，高亮停在它上面，不执行；条目没有单独的悬停底色了。规则在 CONTRACT §12.12，README 加了一段。
+- · lead 2026-12-22T06:21Z — 旧版的毛病比上一节记的大：鼠标停在列表上时，按 ↓ 走不到列表末尾，每次滚动高亮都被拉回鼠标那里；带着滚动位置关掉的面板，再打开时第一条不在屏内。
+- · lead 2026-12-22T06:21Z — 先写检查，看它们在旧代码上失败，再改。新脚本 bench/verify/palette-pointer.mjs：改后 16/16，线上 0.3.1 有 9 项不过。test/palette.test.ts 加了鼠标 8 条，6 条在 0.3.1 上失败；把修复里的规则逐条拿掉试过，有可观察影响的 13 种都有测试报错。旧脚本里「鼠标一步跳到条目上」改成先有起点再移动（fs-stack、ux/12-gaps、ux/13），pv-viewonly 的 E7 改成鼠标下面那条和选中的那条确实不同。
+- · lead 2026-12-22T06:21Z — 浏览器和桌面：pv-viewonly 84/84，fs-stack 604 项、fs-settings 129 项、fs-desk-session 108 项都是 0 失败，fx/04、fx/21、ux/01、ux/13 全过；ux/12-gaps 只有进度条 2 项不过，因为这个工作树没有 large.md / huge.md，用临时生成的样本补测都到 100%。桌面外壳从系统菜单打开面板 4/4（临时脚本）。macOS 自带的 WebKit（Safari 的内核，临时程序，在屏幕外运行）8/8，线上 0.3.1 有 4 项不过。真正的 Safari 没试。
+- · lead 2026-12-22T06:21Z — tsc 0。单元测试 174 个文件：168 个分三份同时跑，6515 过，6 个预期失败，7 条失败；v5-rev-serial 单独跑，82 过、2 条失败。这 9 条都是测试自带的计时要求没达到（写死的时间上限，或两种长度的耗时比例），当时别的项目在编译，负载 80–140；它们用到的代码这次没改。逐条查过：v4-tru-serial H29 单独重跑通过；r4-ig-ring 的计时在同一进程里和 0.3.1 轮流比，没有固定差别，重跑也通过过一次；fix2-s2-serialize 的「15 000 <br>」和 v5-rev-serial 的 J20 换成只算 CPU 时间，都在上限以内；serialize.listcache、v2-fid-listcache、r5-ca-diff、r6-fr-diff 在临时副本里只放宽时间上限，内容检查 8/8、2/2、1/1、1/1。
+- · lead 2026-12-22T06:21Z — 剩下的 5 个文档测试要在写完这几行之后逐个跑，结果记在共享笔记的 outside-press-handover.md。没提交，没发布，等用户说。

@@ -508,11 +508,11 @@ async function main() {
     // the end of the session is shown 300 ms later.
     await pressButton(page, 'view.mode.preview');
     const chosen = () => page.evaluate(() => [document.querySelector('.mdr-palette__item.is-active')?.dataset.cmd ?? null, Math.round(performance.now() - window.__opened)]);
-    let ready, first, hovered, atOnce, took, later;
+    let ready, first, under, atOnce, took, later;
     for (let tries = 1; ; tries++) {
       await reload(page);
       ready = await openLinkBox(page);
-      const middle = await page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 3 }));   // the list opens under the pointer
+      const middle = await page.evaluate(() => ({ x: innerWidth / 2, y: innerHeight / 2 }));   // the list opens under the pointer
       await page.mouse.move(middle.x, middle.y);
       first = await page.evaluate(([read, ids]) => {
         window.__opened = performance.now();
@@ -520,7 +520,7 @@ async function main() {
         return new Function(`return (${read})`)()(ids);
       }, [READ_PALETTE.toString(), FORMAT_IDS]);
       await settle(page, 100);
-      [hovered] = await chosen();
+      under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.mdr-palette__item')?.dataset.cmd ?? null, middle);
       for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
       [atOnce, took] = await chosen();
       await settle(page, 600);
@@ -532,7 +532,7 @@ async function main() {
     }
     check('E6 the menu\'s 命令面板 from the link box: for the tick the session is still live, 加粗 … 链接 are dimmed too', ready && first.open && first.live && first.dimmed, JSON.stringify(first));
     if (took >= 300) note('E7', `not really tested: ↓↓↓ came ${took} ms after the palette opened, the session's end was already shown`);
-    check('E7 then the palette has the focus, the session is over, and the entry chosen with ↓↓↓ is still chosen, not the one under the pointer', p.field && !p.live && !p.box && atOnce !== hovered && later === atOnce, JSON.stringify({ hovered, atOnce, later }));
+    check('E7 then the palette has the focus, the session is over, and the entry chosen with ↓↓↓ is still chosen, not the one under the pointer', p.field && !p.live && !p.box && !!under && atOnce !== under && later === atOnce, JSON.stringify({ under, atOnce, later }));
     await page.keyboard.press('Escape');
     await settle(page);
 

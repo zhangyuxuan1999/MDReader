@@ -1418,6 +1418,7 @@ try {
     // Hover moves the selection; the wheel scrolls the list; the field's text can be selected with the mouse.
     await open6();
     const it3 = await page.evaluate(() => { const r = document.querySelectorAll('.mdr-palette__item')[3].getBoundingClientRect(); return { x: r.left + 30, y: r.top + r.height / 2 }; });
+    await page.mouse.move(it3.x - 2, it3.y);   // the first event since the palette opened may only say where it rests (§12.12)
     await page.mouse.move(it3.x, it3.y);
     await page.waitForTimeout(100);
     ok((await ps()).active === 3, '§6 hover over an item still moves the palette\'s selection to it', await ps());

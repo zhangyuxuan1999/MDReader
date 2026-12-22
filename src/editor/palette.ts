@@ -4,9 +4,10 @@
 // runs; the list is read again when the registry changes while the palette is open (a mode chosen in the native menu).
 // The keyboard stays in the search field while the palette is open (CONTRACT §12.7, fix round 4e): Tab / Shift-Tab, ⌥ or
 // not, do nothing there, and a press inside the box anywhere but the field (an item, the list, the padding) is prevented,
-// so it never takes the focus — a click on an item still runs it, hover still moves the selection, the wheel and the
-// list's scrollbar still scroll it. Before, Tab went to the list (a keyboard-focusable scroller) and then to <body>, and
-// a click on an item or the list dropped the focus to <body>; the app's keys then acted behind the open palette. A press
+// so it never takes the focus — a click on an item still runs it, a pointer that moves over the list still moves the
+// selection (CONTRACT §12.12), the wheel and the list's scrollbar still scroll it. Before, Tab went to the list (a
+// keyboard-focusable scroller) and then to <body>, and a click on an item or the list dropped the focus to <body>; the
+// app's keys then acted behind the open palette. A press
 // on the backdrop closes it as Escape does, with any mouse button, as the command palettes of VS Code, Zed, JetBrains
 // IDEs, Obsidian and GitLab close on a click outside (it has no button of its own); no part of that press, nor the
 // next presses of its double- or triple-click, reaches the page behind (src/editor/overlayPress.ts, CONTRACT §12.7),
@@ -115,6 +116,8 @@ export const createPalette: CreatePalette = (parent, registry) => {
   let items: Command[] = [];
   let active = 0;
   let picked = false;   // the reader moved to the active entry (↑ ↓, the pointer); else it is only the first one
+  let pointerAt: { x: number; y: number } | null = null;   // where on the screen the pointer was last seen (onPointer)
+  let listTop = 0;   // how far the list was scrolled then, or as the palette itself left it
   let prevFocus: HTMLElement | null = null;
   let focusFallback: PaletteFocusFallback | null = null;
 
@@ -152,7 +155,9 @@ export const createPalette: CreatePalette = (parent, registry) => {
     if (items.length === 0) return;
     active = (i + items.length) % items.length;
     list.querySelectorAll('.mdr-palette__item').forEach((el, j) => el.classList.toggle('is-active', j === active));
-    if (reveal) (list.children[active] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest' });
+    if (!reveal) return;
+    (list.children[active] as HTMLElement | undefined)?.scrollIntoView?.({ block: 'nearest' });
+    listTop = list.scrollTop;
   };
 
   const filter = (): void => {
@@ -160,11 +165,12 @@ export const createPalette: CreatePalette = (parent, registry) => {
     active = 0;
     picked = false;
     render();
+    list.scrollTop = listTop = 0;   // the first entry, Enter's target, shows however far the list was scrolled
   };
   // While open: what may run can change under it (the native menu's 分栏 / 预览, which leave the palette open). The entry
   // the reader has chosen stays the chosen one; with none chosen it is the first again, one that runs. A change that
   // shows nothing here (in 预览 the end of the session the palette was opened from: 加粗 … 链接 are dimmed already) leaves
-  // the list alone, or the entry under a resting pointer would become the chosen one.
+  // the list alone, as far as the reader has scrolled it.
   const offRegistry = registry.onChange(() => {
     if (root.hidden) return;
     const next = runnableFirst(filterCommands(registry.list(), input.value));
@@ -231,6 +237,7 @@ export const createPalette: CreatePalette = (parent, registry) => {
     if (!root.hidden) return;
     prevFocus = doc.activeElement as HTMLElement | null;
     input.value = '';
+    pointerAt = null;
     backdropPress.reset();
     root.hidden = false;
     filter();
@@ -265,15 +272,27 @@ export const createPalette: CreatePalette = (parent, registry) => {
   const onClick = (e: MouseEvent): void => {
     const i = indexOfItem(e.target);
     if (i < 0) return;
-    active = i;
+    picked = true;
+    setActive(i, false);   // a dimmed entry does not run and the palette stays: it is the highlighted one then
     runActive();
   };
-  // The pointer moves the selection so the :hover highlight and the Enter target are the same item.
-  const onHover = (e: MouseEvent): void => {
-    const i = indexOfItem(e.target);
+  // The pointer moves the selection, Enter's target, when it moves itself or the wheel scrolls the list under it. Browsers
+  // also send a mouseover (Safari a mousemove too) when something else comes to lie under a pointer at rest: the palette
+  // as it opens, the entries as letters filter them or ↑ ↓ scroll them. Such an event chooses nothing, nor does the first
+  // one since the palette opened or the pointer left it (for the menu bar, a question above it, another window): it only
+  // says where the pointer rests. Up to 0.3.1 they all did: 「di」 and Enter ran the entry under the pointer, and ↓ was
+  // thrown back whenever it scrolled the list.
+  const onPointer = (e: MouseEvent): void => {
+    const rests = !pointerAt || (e.screenX === pointerAt.x && e.screenY === pointerAt.y && list.scrollTop === listTop);
+    pointerAt = { x: e.screenX, y: e.screenY };
+    listTop = list.scrollTop;
+    const i = rests ? -1 : indexOfItem(e.target);
     if (i < 0 || i === active) return;
     picked = true;
     setActive(i, false);
+  };
+  const onPointerLeave = (): void => {
+    pointerAt = null;
   };
   // A press inside the box takes the focus only in the field (header). Its contextmenu too: on macOS the default action
   // of a right press selects the word under the pointer, which takes the keyboard out of the field.
@@ -283,8 +302,9 @@ export const createPalette: CreatePalette = (parent, registry) => {
   // A press on the backdrop (outside the box) closes, as Escape does; none of its gesture reaches the page.
   const backdropPress = installBackdropPress(root, () => close());
   list.addEventListener('click', onClick);
-  list.addEventListener('mousemove', onHover);
-  list.addEventListener('mouseover', onHover);
+  root.addEventListener('mousemove', onPointer);
+  root.addEventListener('mouseover', onPointer);
+  root.addEventListener('mouseleave', onPointerLeave);
   box.addEventListener('mousedown', onBoxPress);
   box.addEventListener('contextmenu', onBoxPress);
 
@@ -296,8 +316,9 @@ export const createPalette: CreatePalette = (parent, registry) => {
     dispose() {
       offRegistry();
       list.removeEventListener('click', onClick);
-      list.removeEventListener('mousemove', onHover);
-      list.removeEventListener('mouseover', onHover);
+      root.removeEventListener('mousemove', onPointer);
+      root.removeEventListener('mouseover', onPointer);
+      root.removeEventListener('mouseleave', onPointerLeave);
       box.removeEventListener('mousedown', onBoxPress);
       box.removeEventListener('contextmenu', onBoxPress);
       backdropPress.dispose();

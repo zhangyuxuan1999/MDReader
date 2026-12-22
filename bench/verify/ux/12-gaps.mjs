@@ -134,7 +134,8 @@ await step('Palette: mouse hover moves the active item; Enter runs the hovered o
   await page.waitForSelector('.mdr-palette:not([hidden])');
   await page.keyboard.type('标题');
   await sleep(50);
-  await page.locator('.mdr-palette__item').nth(2).hover();
+  const box = await page.locator('.mdr-palette__item').nth(2).boundingBox();
+  for (const x of [30, 32]) await page.mouse.move(box.x + x, box.y + box.height / 2);   // it moves: at rest it chooses nothing (CONTRACT §12.12)
   await sleep(50);
   const active = await page.evaluate(() => document.querySelector('.mdr-palette__item.is-active .mdr-palette__title')?.textContent);
   await page.keyboard.press('Escape');

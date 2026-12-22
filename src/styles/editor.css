@@ -298,11 +298,9 @@
   font-size: 14px;
   cursor: pointer;
 }
-.mdr-palette__item:hover {
-  background: var(--mdr-bg-hover);
-}
-.mdr-palette__item.is-active,
-.mdr-palette__item.is-active:hover {
+/* One highlight: the active entry, Enter's target. A pointer that moves takes it along (palette.ts), so there is no :hover
+   style: with one, the entry under a pointer at rest would look chosen as well. */
+.mdr-palette__item.is-active {
   background: var(--mdr-accent);
   color: var(--mdr-accent-fg);
 }
