@@ -52,7 +52,13 @@ for (const k of KEYS) {
       await page.evaluate(() => { window.showSaveFilePicker = async () => { throw new DOMException('x', 'AbortError'); }; });
       await load(page, MED);
       await selectWord(page);
-      if (from === 'editor') { await page.keyboard.type('Q'); await selectWord(page); }
+      if (from === 'editor') {
+        await page.keyboard.type('Q');
+        // Flush the editor's rAF-coalesced cursor notification for 'Q' before the next selection/key so its
+        // typing flag does not leak into k (e.g. Meta+a scrolling the preview to the end on the same frame).
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+        await selectWord(page);
+      }
       if (from === 'body') { await page.evaluate(() => document.activeElement && document.activeElement.blur()); await sleep(100); }
       await page.keyboard.press(k);
       await sleep(500);
@@ -278,5 +284,21 @@ C['system-dark'] = async (page) => {
   const t2 = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]);
   return { t1, t2 };
 };
-const bad = await runCases(C, { timeoutMs: 115_000 });
+const J = {
+  // After Meta+a + Escape jumps ~578k px to the end of medium.md, preview scrollTop can differ by ±1 px
+  // (578651 vs 578652) on both candidate and baseline; keep strict equality for every other field.
+  'key-editor-Meta+a': (c, b) => {
+    if (!c || !b || c.error || b.error || !c.o1 || !b.o1 || !c.o2 || !b.o2) {
+      return JSON.stringify(c) === JSON.stringify(b) ? null : 'DIFF';
+    }
+    const strip = (o) => ({ ...o, pvTop: 0 });
+    const same = JSON.stringify({ ...c, o1: strip(c.o1), o2: strip(c.o2) }) === JSON.stringify({ ...b, o1: strip(b.o1), o2: strip(b.o2) });
+    if (!same) return 'DIFF';
+    if (Math.abs(c.o1.pvTop - b.o1.pvTop) > 1 || Math.abs(c.o2.pvTop - b.o2.pvTop) > 1) {
+      return `pvTop diff (${c.o1.pvTop}/${b.o1.pvTop}, ${c.o2.pvTop}/${b.o2.pvTop})`;
+    }
+    return null;
+  },
+};
+const bad = await runCases(C, { timeoutMs: 115_000, judge: J });
 process.exit(bad ? 1 : 0);
