@@ -4024,3 +4024,13 @@ lead 的前置工作（2026-11-20T03:10:26Z）：
 - 留着没修（0.3.0 就有，写在 CONTRACT §12.11 的已知限制里）：桌面版开着命令面板时，从系统菜单切到「分栏」或「编辑」，键盘会跑到后面的编辑器里。
 - ✅ lead 2026-12-22T03:40:45Z — 用户说提交（原话 "Commit the working tree changes with a sensible message."，回答的是「现在提交，还是先不提交？」，问之前列过这 4 个提交）。在 claude/gifted-lamport-0c5aa6 上从 ae2113f 起按顺序做 4 个提交：框外点按、框内的后退 / 前进键与和弦、预览只用于阅读（含链接框的焦点和输入法的修复）、0.3.0 发布会话的测试脚本和文档（连同这一节）。写完本节后逐个重跑五个文档测试，通过后才提交，结果记在交接说明里。只在本地提交；合进 main、推送、部署、装新版都等用户另说。
 - 需要做什么 agent：无。
+
+## 当前运行：0.3.1 发布（2026-12-22，lead 亲自执行，worktree gifted-lamport-0c5aa6）
+
+- · lead 2026-12-22T03:46Z — 用户原话「发布新版」，回答的是「要把这些改动发布成新版吗？」；问之前列明了要做的事：升版本号、合进 main、推送 GitHub、部署网页、把新版装到 /Applications。版本号 0.3.0 → 0.3.1（修复和行为调整，没有新功能；只改 package.json 第 4 行与 package-lock.json 第 3、9 行），提交 505b5dc「MDReader 0.3.1」。没有用 agent：用户 2026-12-20 发布 0.3.0 时叫停过发布前的审查工作流，所以这次由 lead 用命令做。
+- · lead 2026-12-22T03:48Z — 发布前检查，都通过：比 0.3.0 新增的 6093 行里没有密钥、令牌和邮箱，个人路径只有 0.3.0 里就有的登录名；test/fixtures、src/shared、electron 没有改动；src/editor 不引用 src/app；产品代码里没有遗留的调试输出、测试钩子、写死的路径和端口；三轮都改过的 palette.ts 和 App.ts、registry.ts、shortcuts.ts、toolbar.ts、keymap.ts、createEditor.ts、inlineEdit.ts 的最终改动又读了一遍，没有发现问题。从提交本身导出（git archive）后 tsc 0、vite build 成功，184 个文件与工作树的构建、合并检查那份副本的构建 sha256 全同。全量单测没有再跑：代码和上一节 02:24Z 跑全量的那份相同，只多了版本号和台账。
+- · lead 2026-12-22T03:49Z — 主目录 git merge --ff-only：main ae2113f → 505b5dc（主目录那 21 张旧截图没动）。git push origin main：GitHub 上 refs/heads/main = 505b5dc。
+- · lead 2026-12-22T03:50Z — 网页：wrangler 4.167.0 deploy 上传 13 个新文件（170 个已有），Current Version ID e41f8f44-0cbe-4b5a-8cd7-34b77751987d。要回滚就回到 0.3.0 的 f08ff3e2-65ea-4a0c-8bb1-b1e91e0aef12，命令在共享笔记文件夹（side-session-notes/local_6b107e4a…）的 release-0.3.1/rollback.txt。线上核对：能访问的 183 个文件（_headers 不对外提供）sha256 都与检查过的构建相同；/assets/ 缓存一年，首页 max-age=0。再用无头 Chromium 打开线上页面做了 16 项检查，全过：设置、询问框外面双击或单击不关、不选中后面的字；命令面板外面双击关闭；设置里按后退键不离开页面（对照：什么都没开时会离开）；输入法组字时的回车和 Esc 不动命令面板；预览里「加粗」变灰，⌘B、⌘1、⌘F 不起作用；没有控制台报错。
+- · lead 2026-12-22T03:52Z — 桌面版：npm run app:build 得到 0.3.1，ad-hoc 签名，codesign --verify 通过；app.asar 里 dist 的 184 个文件与检查过的构建相同，electron 与仓库相同。装之前用 verify-packaged.mjs（MDR_APP 指向新打的包，临时配置目录）试跑：54 过、0 失败。node scripts/install-app.mjs（不带 --set-default，03:51:39Z–03:51:55Z）：旧版 0.3.0 备份为 MDReader-0.3.0-2026-12-22.zip（unzip -t 无错，已移到主目录 release/backup/）；/Applications/MDReader.app 现在是 0.3.1（codesign 通过，内容核对同上）；构建产物已被脚本删除，LaunchServices 里只有 /Applications 这一个包；.md 的默认打开方式本来就是 MDReader，没改。0.3.1 的 dmg 和 blockmap 移到主目录 release/。
+- 没做：装好的那一份没有打开过（按规矩不启动它）；真的拼音输入法没有试过（组字都是模拟的）；线上页面只用 Chromium 核对，Safari 和 Firefox 没有。
+- ✅ lead 2026-12-22T03:52:27Z — 0.3.1 发布完成。写完本节后逐个重跑五个文档测试，通过后把本节提交为「Record the 0.3.1 release in the agent ledger」并推送。需要做什么 agent：无。
