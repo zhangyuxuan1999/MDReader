@@ -4075,3 +4075,8 @@ lead 的前置工作（2026-11-20T03:10:26Z）：
 - · lead 2026-12-22T18:02Z — 安装：node scripts/install-app.mjs（不带 --set-default，18:01:36Z–18:02:36Z）。旧版 0.3.1 备份为 MDReader-0.3.1-2026-12-22.zip（unzip -t 无错，已移到主目录 release/backup/）；/Applications/MDReader.app 现在是 0.3.2（codesign 通过，内容核对同上）；构建产物已被脚本删除，LaunchServices 里只有 /Applications 这一个包；.md 的默认打开方式本来就是 MDReader，没改。0.3.2 的 dmg 和 blockmap 移到主目录 release/。
 - 没做：装好的那一份没有打开过（按规矩不启动它）；新版没有在 Chrome、Safari 里用真实按键或真的输入法试过；线上页面只用 Chromium 核对，Safari 和 Firefox 没有。
 - ✅ lead 2026-12-22T18:04Z — 0.3.2 发布完成。写完本节后逐个重跑五个文档测试，通过后把本节提交为「Record the 0.3.2 release in the agent ledger」并推送。需要做什么 agent：无。
+
+## 当前运行：0.3.0 收尾，任务书三结案（2026-12-22，lead，worktree mdreader-font-settings-d52249）
+
+- · lead 2026-12-22T23:35Z — 用户原话：「提交，另外我一会准备更新重启电脑，再重启Claude app，你当前已经在跑的工作接着做，不要强行停。做完之后给我说一声」。核对过：本工作树没提交的 4 个文件（两个测试脚本、CONTRACT §12.9、台账 5 行）已经由 d67ad25 进了 main，随 0.3.1 发布，新增的行 main 里一行不少，所以没有再提交一遍；本分支快进到 main 29f442c。侧会话的工作树 jovial-leakey-eaf83f 和 dreamy-nash-2a5589 里还显示没提交的改动，内容已经由 98533d3、751004d 提交过，没有动它们。
+- ✅ lead 2026-12-22T23:35Z — 上面 2026-12-20T18:41:27Z 那条「⚠️ 未完成：等任务书三的结果」到此结案，任务书三不用再转交。第一部分（五个文档测试和 J20）由四份改动的合并检查代替，见 2026-12-22T02:30:52Z 那条：全过，r6-int-ruleT 0 个被拒。第二部分（手工核对装好的桌面版）没有收到 Gemini 的报告，按没做记；任务书里写的是 0.3.0，现在装的是 0.3.2，用户想核对时照任务书二（.claude/briefs/gemini-0.3.0-desktop-and-scripts.md）的 D1–D7 做，版本号改成 0.3.2。需要做什么 agent：无。
