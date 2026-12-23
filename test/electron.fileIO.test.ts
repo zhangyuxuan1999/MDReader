@@ -571,6 +571,24 @@ describe('suspectedEncoding: the reader is told, the reading stays (S4 (f))', ()
     expect(await readFileInfo(p, createFileMetaStore())).not.toHaveProperty('suspected');
   });
 
+  it('nor of a list of words in GBK: rare characters with their pinyin, Japanese words with their meaning', () => {
+    // (Few of their Han characters are frequent, as in garbage, and in Big5 the bytes of ǎ and ó are 見 and 車.)
+    const rare = ['饕 tāo', '鹉 wǔ', '踌 chóu', '餮 tiè', '龃 jǔ', '鹦 yīng', '萄 táo', '尬 gà', '觊 jì', '魉 liǎng', '蔷 qiáng', '蓉 róng', '橄 gǎn', '犴 àn', '邋 lā', '峨 é', '柠 níng', '尴 gān', '囹 líng', '蝙 biān'];
+    const years = ['丑牛 chǒu niú', '寅虎 yín hǔ', '卯兔 mǎo tù', '辰龙 chén lóng', '巳蛇 sì shé', '午马 wǔ mǎ', '未羊 wèi yáng', '申猴 shēn hóu', '酉鸡 yǒu jī', '戌狗 xū gǒu'];
+    const beasts = ['犬 いぬ', '猫 ねこ', '狐 きつね', '狸 たぬき', '猿 さる', '熊 くま', '狼 おおかみ', '虎 とら', '豹 ひょう', '象 ぞう', '牛 うし', '羊 ひつじ', '豚 ぶた', '鹿 しか', '猪 いのしし', '鼠 ねずみ', '鶴 つる'];
+    for (const list of [rare, years, beasts]) {
+      const text = `${list.join('\n')}\n`;
+      expect(decodeBuffer(iconv(text, 'GBK')), text).toMatchObject({ text, encoding: 'gbk' });
+      expect(suspect(iconv(text, 'GBK')), text).toBeNull();
+    }
+  });
+
+  it('a list of names or of things to buy in Big5 is named, though few of its characters are frequent', () => {
+    const names = ['陳家豪', '林志明', '黃俊傑', '張建宏', '李淑芬', '王美玲', '吳雅婷', '劉怡君', '蔡欣怡', '楊宗翰', '許冠宇', '鄭柏翰', '謝承恩', '郭宇軒', '洪詩涵', '曾依婷', '邱郁婷', '廖彥廷', '賴哲瑋', '徐佳穎', '周思妤', '葉子涵', '蘇品妍', '莊詠晴', '呂宥廷', '江采潔', '何家瑋', '蕭俊宏', '羅文雄', '高金龍'];
+    const things = ['牛奶 2 瓶', '雞蛋 1 盒', '蘋果 6 個', '香蕉 1 串', '麵包 1 條', '衛生紙 1 串', '洗衣精 1 瓶', '醬油 1 瓶', '沙拉油 1 瓶', '豆腐 2 盒', '高麗菜 1 顆', '紅蘿蔔 3 條', '洋蔥 4 顆', '豬肉片 300g', '雞胸肉 2 包', '冷凍水餃 1 包', '優格 4 杯', '起司片 1 包', '咖啡豆 1 包', '綠茶 2 瓶'];
+    for (const list of [names, things]) expect(suspect(iconv(`${list.join('\n')}\n`, 'BIG5')), list[0]).toBe('big5');
+  });
+
   it('and nothing of any stretch of real Chinese prose saved as GBK', async () => {
     const prose = (await fsp.readFile(path.join(process.cwd(), 'README.md'), 'utf8')).replace(/\r/g, '');
     const gbk = (s: string): Buffer => Buffer.from([...s].flatMap((ch) => { try { return [...encodeText(ch, { encoding: 'gbk' })]; } catch { return []; } }));

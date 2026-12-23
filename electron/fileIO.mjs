@@ -107,6 +107,14 @@ const EVIDENCE_MARGIN = 0.2;
  */
 const MIN_TOP_SHARE = 0.1;
 const MIN_KANA_SHARE_SJIS = 0.2;
+/**
+ * Two kinds of lists saved as GBK have as few frequent characters as garbage, and would get the hint (suspectedEncoding).
+ * What stands beside the characters shows that they were read right: pinyin (in Big5 the bytes of ǎ and ó are 見 and 車, but
+ * hardly ever next to a Latin letter), or kana (Japanese in EUC-JP, whose kana are GBK's, has been recognised by then).
+ */
+const PINYIN_RE = /[a-z][āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]|[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ][a-z]/g;
+const MIN_PINYIN = 5;
+const MIN_KANA_SHARE_GBK = 0.3;
 /** Large files: the CJK and lenient decisions are made on a bounded sample (start, middle, end; each
  *  cut after a byte below 0x30, where no legacy or UTF-8 sequence can continue); the winner must then
  *  hold for the whole file. */
@@ -287,6 +295,9 @@ export function suspectedEncoding(buf, base) {
   } else if (CJK_LABELS.includes(base.encoding) && !readsAsChinese(base.text)) {
     if (readsAsEucJp(buf)) return 'euc-jp';
     if (base.encoding !== 'euc-kr' && readsAsKoreanChat(buf)) return 'euc-kr';
+    const { kana, n } = measureLegacy(base.text, base.encoding);
+    const pinyin = base.text.slice(0, SCORE_SAMPLE_CHARS).match(PINYIN_RE) ?? [];
+    if (kana >= n * MIN_KANA_SHARE_GBK || pinyin.length >= MIN_PINYIN) return null;
     other = otherCjkReading(buf, base);
   }
   return other ? other.encoding : null;

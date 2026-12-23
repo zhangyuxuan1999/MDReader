@@ -420,8 +420,8 @@ export function scan(lines: string[], from: number, emit: (start: number, count:
         let left = false;
         while (i < n && !closes(lines[i]) && !(left = leavesItem(lines[i]))) i++;
         if (left) {
+          if (indentOf(lines[i]) < itemIndent) itemIndent = Infinity; // (else it is still in the item that this one is in)
           while (isBlank(lines[i - 1])) i--; // the item ends before the blank lines
-          itemIndent = Infinity;
         } else if (i < n) {
           if (S.st === St.Html && htmlGlue && goesOn(behindEnd(lines[i], S.close))) raw = true;
           i++;

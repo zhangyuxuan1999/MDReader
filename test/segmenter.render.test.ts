@@ -190,6 +190,25 @@ describe('headings that a comment, code or an empty first line stand before', ()
     expect(count(`text\n2. ${F}js\n   a\n\n   b\n`)).toBe(2);   // (no list: it cannot interrupt the paragraph)
   });
 
+  it('an item in an item that begins with code, which stands only as far in as the outer one: that is not the end of the list', () => {
+    // (Enter behind the fence indents so in this app's editor: `- a`, Tab, `- ```bash`, `# b`, `npm i`)
+    const rest = '\n## Title\n\n| a |\n| - |\n| 1 |\n\ntext\n';
+    for (const text of [
+      `- a\n  - ${F}\n  # b\n  ${F}\n${rest}`,
+      `- a\n  - ${F}bash\n  # b\n  npm i\n  ${F}\n- c\n${rest}`,
+      `1. a\n   - ${F}bash\n   # b\n   npm i\n   ${F}\n2. c\n${rest}`,
+      `- a\n  1. ~~~\n\n  # b\n  ~~~\n${rest}`,
+      `- a\n  - ${F}html\n  <!-- b --><div>\n  ${F}\n${rest}`,
+      `- a\n  - ${F}\n    # not this\n  # b\n  ${F}\n${rest}`,
+    ]) {
+      expectSameAsReference(text);
+      expect(segmentAll(createDoc(text).lines)[0].count, text).toBeGreaterThan(4);
+    }
+    // further left than the outer item too: there the list is over
+    both(`- a\n  - ${F}\n # b\n`, [[1, 'b', 3]]);
+    both(`- a\n  - ${F}\n    code\n\n# Title\n`, [[1, 'Title', 5]]);
+  });
+
   it('an empty first line changes nothing in what follows', () => {
     both('\nTitle\n=====\n', [[1, 'Title', 2]]);
     both('\n# Title\n', [[1, 'Title', 2]]);
@@ -223,6 +242,26 @@ describe('headings that a comment, code or an empty first line stand before', ()
     both(`${F}\ncode\n---\n${F}\nTitle\n=====\n`, [[1, 'Title', 5]]);
     both('    code\nTitle\n-----\n', [[2, 'Title', 2]]);
     expect(outline('$$\nx\n$$\nTitle\n=====\n')).toEqual([[1, 'Title', 4]]);
+  });
+
+  it('thousands of quotes in one block that end in a heading or in code do not keep the document waiting', () => {
+    // The parser reads each of them up to the next empty line, to find its end. (299 KB of the first took 13 s, and the
+    // renderer is given up after 10: nothing of the document was ever shown.)
+    const t = performance.now();
+    for (const quote of ['> # Anna\nsee you there\n', `> ${F}\ntext\n`, '> > # Anna\n> see you there\n', '- > # Anna\n  see you there\n  > # Bert\n  me too\n', `${'>'.repeat(20)} #\na\n`]) {
+      expect(outline(`# Chat\n${quote.repeat(12_000)}---\n\n## Next\n`), quote).toEqual([[1, 'Chat', 1], [2, 'Next', 12_000 * (quote.split('\n').length - 1) + 4]]);
+    }
+    expect(performance.now() - t).toBeLessThan(4000);
+    // An ordinary number of them is no matter, nor is one long quote, nor any number where the reading ends soon: at a rule,
+    // at code, behind a `>` with nothing. And quotes of plain text are read once, however many there are.
+    for (const [message, n] of [['Anna, 12:00\n-----------\n> are you coming?\nYes, at six.\n* * *\n', 5], [`Anna\n===\n> how?\nSo:\n${F}\nnpm i\n${F}\n`, 7], ['Anna\n===\n> are you coming?\n>\n', 4]] as const) {
+      const heads = outline(`# Log\n\n${message.repeat(3000)}`);
+      expect(heads, message).toHaveLength(3001);
+      expect(heads[3000][2], message).toBe(3 + 2999 * n);
+    }
+    expect(outline(`Log\n===\n${'> are you coming?\nYes, at six.\n'.repeat(3000)}`)).toEqual([[1, 'Log', 1]]);
+    expect(outline(`${'> # Anna\nsee you there\n'.repeat(100)}---\n`)).toEqual([[2, 'see you there', 200]]);
+    expect(outline(`Title\n===\n${'> a line\n'.repeat(5000)}`)).toEqual([[1, 'Title', 1]]);
   });
 
   it('a list that cannot interrupt a paragraph does not end a block below one', () => {

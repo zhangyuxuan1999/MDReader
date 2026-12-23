@@ -7,8 +7,8 @@
 //   menu   the native menu with the palette or a question open
 //   open   where a document begins that takes the place of another, and where the caret is in one that is read again
 //   slow   what the reader does while the structure of a large file is on its way
-//   scroll 预览: the keys that scroll, with nothing pressed in the text yet, End to the very end, and Home right after a jump;
-//          分栏: ⌘↓ in the editor
+//   scroll 预览: the keys that scroll, with nothing pressed in the text yet, End to the very end, and Home right after a jump,
+//          and where Tab goes behind such a key; 分栏: ⌘↓ in the editor
 //   tags   a tag that is written out in a text takes no text with it, in the preview and in an exported file; the outline has
 //          the headings as they are drawn, and links to them work
 //   node bench/verify/limits-033.mjs [part …]      its own Vite on 5428
@@ -537,6 +537,51 @@ const parts = {
       check(`[scroll]    … ${how}, and 200 ms later Home: the pane is at the top`, from.down > 3000 && home.down === 0, { from, home });
     }
     await p.context().close();
+    // Behind a press in the text Tab goes on from there. (A pane that had been lent the focus would send it to its first link.)
+    const t = await open(b, 'preview', Array.from({ length: 30 }, (_, i) => `## Part ${i}\n\nWords of part ${i}.\n\n[link ${i}](#part-0)\n\n- [ ] task ${i}a\n- [ ] task ${i}b\n`).join('\n'));
+    for (const [how, on, press] of [
+      ['the text pressed', 'link 15', () => t.locator('.mdr-preview__body p', { hasText: 'Words of part 15.' }).click()],
+      ['a task ticked', 'task 15a', () => t.locator('.mdr-preview__body li', { hasText: 'task 15b' }).locator('input').click()],
+    ]) {
+      await t.evaluate(() => window.__mdr.app.preview.scrollToLine(9 * 15 - 8));
+      await t.still();
+      await t.waitForTimeout(700);
+      await press();
+      await t.still();
+      const from = (await placeOf(t)).down;
+      await t.keyboard.press('ArrowDown', { delay: 60 });
+      await t.waitForTimeout(400);
+      const keyed = (await placeOf(t)).down;
+      await t.keyboard.press('Tab');
+      await t.waitForTimeout(400);
+      const got = { on: await t.evaluate(() => (document.activeElement.closest('li') ?? document.activeElement).textContent.trim()), key: keyed - from, tab: (await placeOf(t)).down - keyed };
+      check(`[scroll] 预览, ${how}, ↓ and then Tab: the focus is on the next one there, and Tab moves nothing`, got.on === on && got.key > 20 && got.tab === 0, got);
+    }
+    await t.context().close();
+    // … and the keys scroll on when what was pressed is no longer drawn, or when something else was pressed that is hidden now.
+    // (The preview is drawn in chunks of 256 blocks: the press is in the first one, the place read on to in the second.)
+    const to = async (p, line) => { await p.evaluate((l) => window.__mdr.app.preview.scrollToLine(l), line); await p.still(); await p.waitForTimeout(700); };
+    const away = async (p, n) => { for (let i = 0; i < n; i++) { await p.keyboard.press(`${MOD}+/`); await p.waitForTimeout(500); } };
+    for (const [how, act] of [
+      ['read on far from it, 编辑, 分栏 and back', async (p) => { await to(p, 640); await away(p, 3); }],
+      ['分栏, its divider moved, and back', async (p) => { await away(p, 2); const g = await p.locator('.mdr-gutter').boundingBox(); await p.mouse.move(g.x + g.width / 2, 400); await p.mouse.down(); await p.mouse.move(g.x + 80, 400, { steps: 4 }); await p.mouse.up(); await away(p, 1); }],
+    ]) {
+      const p = await open(b, 'preview', text);
+      await to(p, 440);
+      await p.mouse.click(700, 400);
+      await act(p);
+      await p.still();
+      await p.waitForTimeout(700);
+      const moved = [];
+      for (const key of ['Space', 'ArrowDown', 'PageUp']) {
+        const was = await placeOf(p);
+        await p.keyboard.press(key, { delay: 60 });
+        await p.waitForTimeout(450);
+        moved.push((await placeOf(p)).down - was.down);
+      }
+      check(`[scroll] 预览, the text pressed, ${how}: 空格, ↓ and PageUp scroll`, moved[0] > 400 && moved[1] > 20 && moved[2] < -400, moved);
+      await p.context().close();
+    }
     const m = await open(b, 'split', text);
     for (const [key, there] of [['Home', (q) => q.down === 0], ['End', (q) => q.left <= 2]]) {
       await m.menu('view.mode.split');
@@ -706,6 +751,17 @@ const parts = {
     const low = (await placeOf(p)).down;
     await p.locator('.mdr-preview__body a', { hasText: 'c again' }).click();
     await p.still();
+    // Typed: the editor indents the code only as far as the outer item, which ends the inner one, but not the list.
+    const q = await open(b, 'split', '\n## Settings\n\n| a | b |\n|---|---|\n| 1 | 2 |\n');
+    await q.click('.cm-line >> nth=0');
+    for (const k of ['- a', 'Enter', 'Tab', `${F}bash`, 'Enter', '# b', 'Enter', 'npm i', 'Enter', F]) {
+      if (k === 'Enter' || k === 'Tab') await q.keyboard.press(k); else await q.keyboard.type(k);
+      await q.waitForTimeout(30);
+    }
+    await q.still();
+    const nested = { source: await q.evaluate(() => window.__mdr.app.getText().split('\n').slice(0, 5)), heads: await q.evaluate(() => [...document.querySelectorAll('.mdr-preview__body h2')].map((e) => e.textContent)), tables: await q.locator('.mdr-preview__body table').count() };
+    check('[tags] a code block typed right behind the marker of an item in an item: the heading and the table below it stay what they are', nested.source[1] === `  - ${F}bash` && nested.heads.join() === 'Settings' && nested.tables === 1, nested);
+    await q.context().close();
     check('[tags] a link to a place that the document names itself, <a name="…"> or id="…", goes there, and #top to the top', went.every((y) => y !== null && y > -5 && y < 120) && low > 1000 && (await placeOf(p)).down === 0, { went, low, top: (await placeOf(p)).down });
     await p.context().close();
   },

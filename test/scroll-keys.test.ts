@@ -90,6 +90,42 @@ describe('installScrollKeys', () => {
     expect(lent('PageDown'), 'uninstalled').toBe(false);
   });
 
+  it('not after a press in the text: the browser scrolls that by itself, and Tab goes on from there, not from the top of the pane', () => {
+    const press = (el: Element, ...types: string[]): void => {
+      for (const type of types.length ? types : ['pointerdown', 'mousedown']) el.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    };
+    pane.innerHTML = '<div class="md-block"><p>text</p></div><div class="md-block"><ul><li><input type="checkbox"></li></ul></div>';
+    const [text, list] = pane.querySelectorAll('.md-block');
+    press(text.firstElementChild!);
+    for (const key of ['ArrowDown', ' ', 'PageDown']) expect(lent(key), key).toBe(false);
+    press(list.querySelector('input')!);
+    list.innerHTML = '<ul><li><input type="checkbox" checked></li></ul>';   // (ticked: what is in the block is rendered anew)
+    expect(lent('ArrowDown')).toBe(false);
+    // the last press was elsewhere, or beside the text (its scrollbar), or what was pressed is gone with its document
+    press(document.body);
+    expect(lent('ArrowDown'), 'elsewhere').toBe(true);
+    press(text);
+    expect(lent('ArrowDown')).toBe(false);
+    press(pane);
+    expect(lent('ArrowDown'), 'the pane').toBe(true);
+    press(text);
+    press(document.body, 'pointerdown');   // (the divider of 分栏 prevents it, so no mousedown comes)
+    expect(lent('ArrowDown'), 'the divider').toBe(true);
+    press(text, 'pointerdown');   // (a finger that scrolls the text: the browser has nothing pressed)
+    expect(lent('ArrowDown'), 'a finger').toBe(true);
+    // or it is there, but not drawn: far from the view after 编辑, for which the pane was hidden
+    press(text);
+    const drawn = vi.fn(() => false);
+    (text as HTMLElement).checkVisibility = drawn;
+    expect(lent('ArrowDown'), 'not drawn').toBe(true);
+    expect(drawn).toHaveBeenCalledWith({ contentVisibilityAuto: true });
+    drawn.mockReturnValue(true);
+    expect(lent('ArrowDown'), 'drawn').toBe(false);
+    press(text);
+    text.remove();
+    expect(lent('ArrowDown'), 'gone').toBe(true);
+  });
+
   it('what took the focus meanwhile keeps it', () => {
     const field = document.body.appendChild(document.createElement('input'));
     down('PageDown');

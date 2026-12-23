@@ -37,10 +37,30 @@ const MARKS = /[\\`*_~<&[]/;
 const MAX_PARSED = 2000;
 let parser: Markdown | null = null;
 
+/**
+ * To find the end of a quote the parser reads on to the next empty line, or one that begins something else; but a quote that
+ * ends in a heading or in code is over at the next line without a `>`. So a chat of thousands of them without an empty line
+ * takes it many seconds, in which nothing of the document is shown. The lines it reads in this way are counted (`readOn`),
+ * and a block that has it read more than so many (some 40 ms) is not looked through.
+ */
+const MAX_READ_ON = 1_000_000;
+const TOO_MANY = new Error('too many lines read on');
+let readOn = 0;
+let lastRead = 0;
+
 function markdown(): Markdown['md'] {
   if (!parser) {
     parser = createMarkdownWith(DEFAULT_RENDER_OPTIONS, null);
     parser.enableMath();
+    // The rule for quotes asks the rules of its chain about every line without a `>`; those with one between them count too.
+    parser.md.block.ruler.before('table', 'read_on', (_state, line, _end, silent) => {
+      if (silent) {
+        readOn += line > lastRead ? line - lastRead : 1;
+        lastRead = line;
+        if (readOn > MAX_READ_ON) throw TOO_MANY;
+      }
+      return false;
+    }, { alt: ['blockquote'] });
   }
   return parser.md;
 }
@@ -85,7 +105,13 @@ function setextHeads(lines: string[], b: { kind: BlockKind; startLine: number; l
   if (!maySetext(lines, b)) return out;
   const md = markdown();
   const tokens: ReturnType<typeof md.parse> = [];
-  md.block.parse(lines.slice(b.startLine - 1, b.startLine - 1 + b.lineCount).join('\n'), md, { references: {} }, tokens);
+  readOn = lastRead = 0;
+  try {
+    md.block.parse(lines.slice(b.startLine - 1, b.startLine - 1 + b.lineCount).join('\n'), md, { references: {} }, tokens);
+  } catch (e) {
+    if (e === TOO_MANY) return out;
+    throw e;
+  }
   tokens.forEach((t, k) => {
     if (t.type !== 'heading_open' || t.level > 0) return;
     const text = tokens[k + 1].content.replace(/[ \t]*\n[ \t]*/g, '\n');
