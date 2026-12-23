@@ -191,7 +191,7 @@ describe('headings that a comment, code or an empty first line stand before', ()
   });
 
   it('an item in an item that begins with code, which stands only as far in as the outer one: that is not the end of the list', () => {
-    // (Enter behind the fence indents so in this app's editor: `- a`, Tab, `- ```bash`, `# b`, `npm i`)
+    // (Up to 0.3.3 Enter behind the fence indented so in this app's editor: `- a`, Tab, `- ```bash`, `# b`, `npm i`)
     const rest = '\n## Title\n\n| a |\n| - |\n| 1 |\n\ntext\n';
     for (const text of [
       `- a\n  - ${F}\n  # b\n  ${F}\n${rest}`,

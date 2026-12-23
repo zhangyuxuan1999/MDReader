@@ -1,4 +1,4 @@
-// bench/verify/limits-033.mjs — CONTRACT §12.14 (a), (e), (f) and (l) to (o) in Chromium, with real keys and presses, and a
+// bench/verify/limits-033.mjs — CONTRACT §12.14 (a), (e), (f) and (l) to (p) in Chromium, with real keys and presses, and a
 // stand-in for the desktop shell's menu.
 //   undo   预览: what ⌘Z / ⇧⌘Z / the menu change is brought on screen when it is off it; a change on screen moves nothing
 //   place  the same in one block of short and long lines, in code with < and >, in a formula of many rows, for a tick that is
@@ -10,7 +10,7 @@
 //   scroll 预览: the keys that scroll, with nothing pressed in the text yet, End to the very end, and Home right after a jump,
 //          and where Tab goes behind such a key; 分栏: ⌘↓ in the editor
 //   tags   a tag that is written out in a text takes no text with it, in the preview and in an exported file; the outline has
-//          the headings as they are drawn, and links to them work
+//          the headings as they are drawn, and links to them work; code typed right behind a list marker stays in its item
 //   node bench/verify/limits-033.mjs [part …]      its own Vite on 5428
 //   MDR_BASE=http://localhost:5421 node …          a page that is already served
 // About a minute.
@@ -751,16 +751,70 @@ const parts = {
     const low = (await placeOf(p)).down;
     await p.locator('.mdr-preview__body a', { hasText: 'c again' }).click();
     await p.still();
-    // Typed: the editor indents the code only as far as the outer item, which ends the inner one, but not the list.
-    const q = await open(b, 'split', '\n## Settings\n\n| a | b |\n|---|---|\n| 1 | 2 |\n');
-    await q.click('.cm-line >> nth=0');
-    for (const k of ['- a', 'Enter', 'Tab', `${F}bash`, 'Enter', '# b', 'Enter', 'npm i', 'Enter', F]) {
-      if (k === 'Enter' || k === 'Tab') await q.keyboard.press(k); else await q.keyboard.type(k);
-      await q.waitForTimeout(30);
+    // Code typed right behind the marker of an item: Enter goes to the item's text, so the code stays in it, and its end too.
+    const rest = '\n## Settings\n\n| a | b |\n|---|---|\n| 1 | 2 |\n';
+    const q = await open(b, 'split', rest);
+    const start = async (text) => { await q.evaluate((t) => window.__mdr.loadText(t, 'n.md'), text); await q.still(); await q.click('.cm-line >> nth=0'); };
+    const keys = async (...list) => {
+      for (const k of list) {
+        if (/^(Enter|Tab|Backspace|Meta\+z|Control\+z)$/.test(k)) await q.keyboard.press(k); else await q.keyboard.type(k);
+        await q.waitForTimeout(30);
+      }
+    };
+    /** What stands above `rest`, the code blocks that are in an innermost item, and what the preview made of `rest`. */
+    const seen = async () => {
+      await q.still();
+      return q.evaluate((r) => {
+        const all = (s) => [...document.querySelectorAll(`.mdr-preview__body ${s}`)], text = window.__mdr.app.getText();
+        return { source: text.endsWith(r) ? text.slice(0, -r.length) : text, code: all('li:not(:has(li)) pre code').map((e) => e.textContent.trimEnd()), blocks: all('pre').length, heads: all(':is(h1, h2)').map((e) => e.textContent), tables: all('table').length };
+      }, rest);
+    };
+    const whole = (s, code) => s.code.join('|') === code && s.blocks === 1 && s.heads.join() === 'Settings' && s.tables === 1;
+    const wrong = [];
+    for (const [first, column, fence, lang = 'bash'] of [
+      [['- '], 2, F], [['* '], 2, '~~~'], [['+ '], 2, F], [['1. '], 3, '~~~'], [['10) '], 4, F], [['- a', 'Enter', 'Tab'], 4, F], [['1. a', 'Enter', 'Backspace', '   1. '], 6, '~~~'],
+      [['1. '], 3, '~~~', 'swift'],   // (CodeMirror would indent the lines of its code from column 0)
+    ]) {
+      await start(rest);
+      await keys(...first, `${fence}${lang}`);
+      if (lang !== 'bash') await q.waitForTimeout(600);   // (its highlighter is loaded now)
+      await keys('Enter', '# b', 'Enter', 'npm i', 'Enter', fence);
+      const s = await seen(), [head, ...lines] = s.source.split('\n').slice(first.length > 1 ? 1 : 0);
+      if (!whole(s, '# b\nnpm i') || !head.endsWith(`${fence}${lang}`) || JSON.stringify(lines) !== JSON.stringify(['# b', 'npm i', fence].map((l) => ' '.repeat(column) + l))) wrong.push([first.join(' '), s]);
     }
-    await q.still();
-    const nested = { source: await q.evaluate(() => window.__mdr.app.getText().split('\n').slice(0, 5)), heads: await q.evaluate(() => [...document.querySelectorAll('.mdr-preview__body h2')].map((e) => e.textContent)), tables: await q.locator('.mdr-preview__body table').count() };
-    check('[tags] a code block typed right behind the marker of an item in an item: the heading and the table below it stay what they are', nested.source[1] === `  - ${F}bash` && nested.heads.join() === 'Settings' && nested.tables === 1, nested);
+    check('[tags] a code block typed right behind the marker of an item, or of an item in an item: Enter goes to the text of the item, so the code and its end stay in it, and what follows stays what it is', !wrong.length, wrong);
+    await start(rest);
+    await keys(`- ${F}bash`, 'Enter');
+    const once = (await seen()).source;
+    await keys('a', 'Enter', `${MOD}+z`, `${MOD}+z`, `${MOD}+z`);
+    const undone = (await seen()).source;
+    check('[tags]    … each Enter is one step to undo', once === `- ${F}bash\n  ` && undone === `- ${F}bash`, [once, undone]);
+    await start(rest);
+    await keys(`- ${F}bash`, 'Enter');
+    const ime = await q.context().newCDPSession(q);
+    await ime.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+    for (const type of ['rawKeyDown', 'keyUp']) await ime.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 229 });
+    const composing = (await seen()).source;
+    await ime.send('Input.insertText', { text: '你' });
+    await keys('Enter');
+    const composed = (await seen()).source;
+    check('[tags]    … an Enter that an input method takes adds no line, the next one does', composing === `- ${F}bash\n  ni` && composed === `- ${F}bash\n  你\n  `, [composing, composed]);
+    await start(rest);
+    await keys('- a', 'Enter', 'b', 'Enter', 'Enter', '1. c', 'Enter', 'd', 'Enter', 'Enter', '- [ ] e', 'Enter', 'f', 'Enter', 'Enter', '> g', 'Enter', 'h', 'Enter', 'Enter', 'Enter', F, 'Enter', '  i', 'Enter', 'j');
+    const others = (await seen()).source;
+    check('[tags]    … lists, tasks, quotes and code in no list go on as before', others === `- a\n- b\n1. c\n2. d\n- [ ] e\n- [ ] f\n> g\n> h\n\n${F}\n  i\n  j`, others);
+
+    // A text in which it stands only as far in as the outer item (up to 0.3.3 Enter indented it so): that ends the inner item, but
+    // not the list.
+    const short = [];
+    for (const how of ['opened', 'pasted']) {
+      const text = `- a\n  - ${F}bash\n  # b\n  npm i\n  ${F}`;
+      await start(how === 'opened' ? text + rest : rest);
+      if (how === 'pasted') await q.evaluate((t) => { const d = new DataTransfer(); d.setData('text/plain', t); document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, text);
+      const s = await seen();
+      if (s.source !== text || s.heads.join() !== 'b,Settings' || s.blocks !== 2 || s.tables !== 1) short.push([how, s]);
+    }
+    check('[tags]    … code that stands less far in, opened or pasted: the heading and the table below it stay what they are', !short.length, short);
     await q.context().close();
     check('[tags] a link to a place that the document names itself, <a name="…"> or id="…", goes there, and #top to the top', went.every((y) => y !== null && y > -5 && y < 120) && low > 1000 && (await placeOf(p)).down === 0, { went, low, top: (await placeOf(p)).down });
     await p.context().close();

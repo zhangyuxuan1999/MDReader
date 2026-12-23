@@ -1,9 +1,9 @@
 // src/editor/keymap.ts — CodeMirror key bindings. Shortcuts for our commands are derived from the
 // registry (single source of truth: SPEC §8 table via commands.ts); structural bindings (Enter,
 // Backspace, Tab) are fixed.
-import type { ChangeSpec, EditorState, StateCommand } from '@codemirror/state';
+import { ChangeSet, countColumn, Text, type ChangeSpec, type EditorState, type StateCommand } from '@codemirror/state';
 import type { KeyBinding } from '@codemirror/view';
-import { indentLess, indentMore } from '@codemirror/commands';
+import { indentLess, indentMore, insertNewlineAndIndent } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import type { CommandRegistry } from '../shared/types';
@@ -88,7 +88,60 @@ export const deleteListMarkerBackward: StateCommand = ({ state, dispatch }) => {
   return true;
 };
 
+/** An opening code fence right behind the marker of a list item, or of an item in an item ("- ```bash", "1. - ~~~"): what
+ *  stands before it, and the fence. */
+const ITEM_FENCE_RE = /^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(?:`{3,}(?=[^`]*$)|~{3,})/;
+
+/** Behind such a fence and in its code: the column at which the text of the item begins, as Markdown counts it (a tab goes
+ *  to the next multiple of 4). Null anywhere else, in a quote too. */
+function itemCodeColumn(state: EditorState, pos: number): number | null {
+  const tree = syntaxTree(state);
+  let at = pos;
+  // Where there is no tree (the size gate has removed the language, or the parser has not come as far yet) the line of the
+  // cursor alone has to do.
+  if (tree.length >= pos) {
+    at = -1;
+    // The outermost block of code: a list in it is a sample of Markdown.
+    for (let n: typeof tree.topNode | null = tree.resolveInner(pos, -1); n; n = n.parent) if (n.name === 'FencedCode') at = n.from;
+    if (at < 0) return null;
+  }
+  const line = state.doc.lineAt(at);
+  const m = ITEM_FENCE_RE.exec(line.text);
+  return m && pos >= line.from + m[0].length ? countColumn(line.text, 4, m[1].length) : null;
+}
+
+/**
+ * Enter behind a code fence that stands right behind a list marker, and in its code: CodeMirror's own new line, moved in as
+ * far as the text of the item where it is not (CONTRACT §12.14 (p)): further left, a line has left the item, and the code
+ * ends there. insertNewlineContinueMarkup does nothing in code, and insertNewlineAndIndent repeats the indent of the line,
+ * behind the fence that of the marker, or asks the language of the code: some (Swift, Ruby, Lua) answer as if the code
+ * began in column 0.
+ */
+export const newlineInItemCode: StateCommand = ({ state, dispatch }) => {
+  const columns = state.selection.ranges.map((r) => itemCodeColumn(state, r.from));
+  if (columns.every((c) => c === null)) return false;
+  return insertNewlineAndIndent({
+    state,
+    dispatch: (tr) => {
+      const changes: ChangeSpec[] = [], missing: ChangeSpec[] = [];
+      tr.changes.iterChanges((from, to, fromB, toB, text) => {
+        // Its line break and the spaces behind it, up to the new cursor. (Between two brackets a second line follows.)
+        const column = columns[tr.newSelection.ranges.findIndex((r) => r.head > fromB && r.head <= toB)] ?? 0;
+        // (One change, not a second one behind it: redo puts the cursor behind the change that it was in.)
+        changes.push({ from, to, insert: Text.of(text.toJSON().map((line, i) => (i ? line.padStart(column) : line))) });
+        for (let i = 2; i <= text.lines; i++) {
+          const line = text.line(i);
+          if (line.length < column) missing.push({ from: fromB + line.from, insert: ' '.repeat(column - line.length) });
+        }
+      }, true);
+      const selection = tr.newSelection.map(ChangeSet.of(missing, tr.newDoc.length), 1);
+      dispatch(state.update({ changes, selection, scrollIntoView: true, userEvent: 'input' }));
+    },
+  });
+};
+
 export const structuralKeymap: readonly KeyBinding[] = [
+  { key: 'Enter', run: newlineInItemCode },
   { key: 'Enter', run: insertNewlineContinueMarkup },
   { key: 'Backspace', run: deleteListMarkerBackward },
   { key: 'Tab', run: indentListItem, shift: dedentListItem, preventDefault: true },
