@@ -4,9 +4,10 @@
 // filter walk plus the fingerprint. A text edit in one heading patches that entry and the slugs sharing its
 // old/new base; a pure line shift patches line numbers; only an inserted/removed heading rebuilds the list.
 import type { OutlineEntry } from '../shared/types';
-import { BlockKind } from '../shared/types';
+import { BlockKind, DEFAULT_RENDER_OPTIONS } from '../shared/types';
 import { fnv1a32, fnv1a64 } from '../shared/hash';
-import { scan, setextHeadings, type Block } from './segmenter';
+import { createMarkdownWith, type Markdown, type References } from './md';
+import { maySetext, scan, type Block } from './segmenter';
 import { slugify } from '../shared/slug';
 export { slugify };
 
@@ -31,37 +32,40 @@ export function createOutlineState(): OutlineState {
   return { order: [], lines: new Int32Array(0), ranks: new Int32Array(0), entries: [], fingerprint: '' };
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+/** Without one of these a text is shown as it is written. Of a longer one, the first part is taken. */
+const MARKS = /[\\`*_~<&[]/;
+const MAX_PARSED = 2000;
+let parser: Markdown | null = null;
 
-function decodeEntities(s: string): string {
-  if (s.indexOf('&') < 0) return s;
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-    if (e.charCodeAt(0) === 35) {
-      const cp = e.charCodeAt(1) === 120 || e.charCodeAt(1) === 88 ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-    }
-    return ENTITIES[e.toLowerCase()] ?? m;
-  });
+function markdown(): Markdown['md'] {
+  if (!parser) {
+    parser = createMarkdownWith(DEFAULT_RENDER_OPTIONS, null);
+    parser.enableMath();
+  }
+  return parser.md;
 }
 
 /**
- * Plain text of a heading line as the reader sees it: markers, trailing `#`, inline emphasis/code
- * markers, link syntax, images (alt is not visible text), inline HTML tags, backslash escapes and
- * entities removed/decoded. Inner whitespace is kept (it matches the rendered textContent).
+ * The text of a heading as the reader sees it, read by the parser that renders it: without markers, link addresses, images
+ * (alt is not visible text) and tags; a code span and `snake_case` are as they are written. A formula keeps its TeX and
+ * its `$`. Inner whitespace is kept (it matches the rendered textContent), a line break is a space. `refs`: the document's
+ * reference definitions; `[1.0.0]` is a link only when it has one.
  */
-export function headingText(line: string): string {
-  let s = line.replace(/^ {0,3}#{1,6}[ \t]*/, '').replace(/[ \t]+#+[ \t]*$/, '');
-  // escaped punctuation is literal text: shield it (U+E000 sentinel) from the marker/tag strip below
-  s = s.replace(/\\([!-/:-@[-`{-~])/g, '\uE000$1');
-  s = s
-    .replace(/(?<!\uE000)!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/(?<!\uE000)\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(?<!\uE000)<\/?[a-zA-Z][^>]*>/g, '')
-    .replace(/(?<!\uE000)[*_~`]/g, '')
-    .replace(/\uE000(.)/g, '$1');
-  return decodeEntities(s).trim();
+function shownText(s: string, refs: References): string {
+  if (!MARKS.test(s)) return s.replace(/\n/g, ' ');
+  let out = '';
+  for (const t of markdown().parseInline(s.slice(0, MAX_PARSED), { references: refs })[0].children ?? []) {
+    if (t.type === 'text' || t.type === 'code_inline') out += t.content;
+    else if (t.type === 'math_inline' || t.type === 'math_display') out += t.markup + t.content + t.markup;
+    else if (t.type === 'softbreak' || t.type === 'hardbreak') out += ' ';
+  }
+  return out.trim();
 }
 
+/** The text of a `#` heading line. */
+export function headingText(line: string, refs: References = {}): string {
+  return shownText(line.replace(/^ {0,3}#{1,6}[ \t]*/, '').replace(/[ \t]+#+[ \t]*$/, '').trim(), refs);
+}
 
 function head(level: Level, text: string, off: number): Head {
   return { level, text, base: slugify(text), textHash: fnv1a32(level + text), off };
@@ -69,23 +73,29 @@ function head(level: Level, text: string, off: number): Head {
 
 const ATX = /^ {0,3}(#{1,6})(?:\s|$)/;
 
-function atxHead(line: string, off: number): Head | null {
+function atxHead(line: string, off: number, refs: References): Head | null {
   const m = ATX.exec(line);
-  return m ? head(m[1].length as Level, headingText(line), off) : null;
+  return m ? head(m[1].length as Level, headingText(line, refs), off) : null;
 }
 
-function setextHeads(lines: string[], b: { kind: BlockKind; startLine: number; lineCount: number }, base: number): Head[] {
+/** The `===` / `---` headings of a block, as the parser that renders it finds them: below a line of text there can also be a
+ *  rule, a table or a code block with such a line in it (```` ```yaml ````, `---`). */
+function setextHeads(lines: string[], b: { kind: BlockKind; startLine: number; lineCount: number }, base: number, refs: References): Head[] {
   const out: Head[] = [];
-  for (const h of setextHeadings(lines, b)) {
-    const parts: string[] = [];
-    for (let i = h.from; i < h.to; i++) parts.push(headingText(lines[i]));
-    out.push(head(h.level, parts.join(' ').trim(), h.from - base));
-  }
+  if (!maySetext(lines, b)) return out;
+  const md = markdown();
+  const tokens: ReturnType<typeof md.parse> = [];
+  md.block.parse(lines.slice(b.startLine - 1, b.startLine - 1 + b.lineCount).join('\n'), md, { references: {} }, tokens);
+  tokens.forEach((t, k) => {
+    if (t.type !== 'heading_open' || t.level > 0) return;
+    const text = tokens[k + 1].content.replace(/[ \t]*\n[ \t]*/g, '\n');
+    out.push(head(Number(t.tag[1]) as Level, shownText(text, refs), b.startLine - 1 + t.map![0] - base));
+  });
   return out;
 }
 
 /** Markdown headings inside a (glued) HTML region: everything after a blank line is markdown again. */
-function htmlHeads(lines: string[], b: Block): Head[] {
+function htmlHeads(lines: string[], b: Block, refs: References): Head[] {
   const s = b.startLine - 1;
   const out: Head[] = [];
   scan(
@@ -93,10 +103,10 @@ function htmlHeads(lines: string[], b: Block): Head[] {
     s,
     (start, count, kind) => {
       if (kind === BlockKind.Heading) {
-        const h = atxHead(lines[start], start - s);
+        const h = atxHead(lines[start], start - s, refs);
         if (h) out.push(h);
-      } else if (kind === BlockKind.Prose && count >= 2) {
-        for (const h of setextHeads(lines, { kind, startLine: start + 1, lineCount: count }, s)) out.push(h);
+      } else {
+        for (const h of setextHeads(lines, { kind, startLine: start + 1, lineCount: count }, s, refs)) out.push(h);
       }
       return false;
     },
@@ -105,26 +115,26 @@ function htmlHeads(lines: string[], b: Block): Head[] {
   return out;
 }
 
-function headsOf(lines: string[], b: Block): Head[] {
+function headsOf(lines: string[], b: Block, refs: References): Head[] {
   if (b.outline) return b.outline.heads;
-  const heads = computeHeads(lines, b);
+  const heads = computeHeads(lines, b, refs);
   b.outline = { heads };
   return heads;
 }
 
-function computeHeads(lines: string[], b: Block): Head[] {
+function computeHeads(lines: string[], b: Block, refs: References): Head[] {
   if (b.kind === BlockKind.Heading) {
-    const h = atxHead(lines[b.startLine - 1], 0);
+    const h = atxHead(lines[b.startLine - 1], 0, refs);
     const out = h ? [h] : [];
     // the lines after the heading line are prose: a setext heading there is rendered as one too
     // (`# Title\nSubtitle\n---`), so the outline must list it (SPEC 4.3.9).
     if (b.lineCount >= 3) {
-      for (const s of setextHeads(lines, { kind: BlockKind.Prose, startLine: b.startLine + 1, lineCount: b.lineCount - 1 }, b.startLine - 1)) out.push(s);
+      for (const s of setextHeads(lines, { kind: BlockKind.Prose, startLine: b.startLine + 1, lineCount: b.lineCount - 1 }, b.startLine - 1, refs)) out.push(s);
     }
     return out;
   }
-  if (b.kind === BlockKind.Prose) return setextHeads(lines, b, b.startLine - 1);
-  return htmlHeads(lines, b);
+  if (b.kind === BlockKind.Html) return htmlHeads(lines, b, refs);
+  return setextHeads(lines, b, b.startLine - 1, refs);
 }
 
 const slugOf = (base: string, rank: number): string => (rank === 0 ? base : `${base}-${rank}`);
@@ -132,17 +142,17 @@ const slugOf = (base: string, rank: number): string => (rank === 0 ? base : `${b
 /**
  * Recomputes the outline into `state`; returns true when the entries (text, level or line) changed.
  * `state.entries` is patched in place where possible (the previously posted array was cloned by postMessage).
+ * (When `refs` changes, the caller drops the `outline` of every block with a bracket.)
  */
-export function updateOutline(state: OutlineState, blocks: Block[], lines: string[]): boolean {
+export function updateOutline(state: OutlineState, blocks: Block[], lines: string[], refs: References = {}): boolean {
   const order: Head[] = [];
   const lineOf: number[] = [];
   const hashOf: number[] = [];
   const idOf: number[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    const kind = b.kind;
-    if (kind !== BlockKind.Heading && (b.lineCount < 2 || (kind !== BlockKind.Prose && kind !== BlockKind.Html))) continue;
-    const heads = headsOf(lines, b);
+    if (b.lineCount < 2 && b.kind !== BlockKind.Heading) continue;
+    const heads = headsOf(lines, b, refs);
     for (let k = 0; k < heads.length; k++) {
       const h = heads[k];
       order.push(h);

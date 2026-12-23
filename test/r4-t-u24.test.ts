@@ -204,6 +204,38 @@ describe('U24: only a click on the checkbox itself ticks a task', () => {
     expect(edits).toEqual([{ kind: 'toggleTask', line: 1 }]);
   });
 
+  // N10 (0.3.3): Tab reaches a box the document's own style has put out of sight, and Space used to tick it unseen.
+  it('N10: Space on a focused box that the document made invisible ticks nothing; on one in sight it ticks', () => {
+    const space = (b: HTMLInputElement): boolean => {
+      b.blur();                                                 // (a refused box takes no key until it lost the focus)
+      b.focus();
+      b.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      return !b.dispatchEvent(mouse('click', { detail: 0 }));   // true: cancelled
+    };
+    const at = (b: HTMLInputElement, left: number, top: number): void => {
+      b.getBoundingClientRect = () => ({ left, top, right: left + 16, bottom: top + 16, width: 16, height: 16, x: left, y: top, toJSON() { return {}; } });
+    };
+    const s = mount('- <label style="opacity:0">x\n  - [ ] unseen\n\npara\n\n- [ ] seen\n');
+    const [unseen, seen] = [...s.querySelectorAll<HTMLInputElement>('input')];
+    const label = s.querySelector('label')!;
+    expect(label.contains(unseen) && !label.contains(seen)).toBe(true);
+    at(unseen, 100, 100);
+    at(seen, 100, 200);
+    expect(space(unseen)).toBe(true);
+    expect(edits).toEqual([]);
+    expect(space(seen)).toBe(false);
+    expect(edits).toEqual([{ kind: 'toggleTask', line: 6 }]);
+    label.style.opacity = '0.85';                                // (as the preview dims a done task)
+    for (const [left, top, sight] of [[-3000, 100, false], [100, -3000, false], [100, 5000, true], [100, 100, true]] as const) {
+      at(unseen, left, top);
+      expect(space(unseen), `${left},${top}`).toBe(!sight);
+    }
+    // Above the pane only because the reader scrolled down: it can be scrolled back into sight.
+    Object.defineProperty(root, 'scrollTop', { value: 4000, configurable: true });
+    at(unseen, 100, -3000);
+    expect(space(unseen)).toBe(false);
+  });
+
   it('Space on a box that a refused forwarded click focused ticks nothing until the box lost the focus', () => {
     const s = mount('- <label>read the words\n  - [ ] t1\n  </label>\n');
     const label = s.querySelector('label')!;

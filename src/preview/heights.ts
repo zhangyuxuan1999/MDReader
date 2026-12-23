@@ -201,8 +201,10 @@ export class HeightModel {
     return top >= this.bodyTop ? top + this.bodyTop : Math.max(0, top * 2);
   }
 
-  /** Inverse of lineToScrollTop (same origin and ramp, `bodyTop` included). */
+  /** Inverse of lineToScrollTop (same origin and ramp, `bodyTop` included). Of the very start it is the first line: the blocks
+   *  there may have no height, with a comment above the title, and all that is above the block behind them would be skipped. */
   scrollTopToLine(top: number): { line: Line; fraction: number } {
+    if (top <= 0) return { line: 1, fraction: 0 };
     const rel = top >= 2 * this.bodyTop ? top - this.bodyTop : top / 2;
     const i = this.indexAtTop(rel);
     if (i < 0) return { line: 1, fraction: 0 };

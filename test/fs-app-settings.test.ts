@@ -794,11 +794,12 @@ describe('opening and closing 设置', () => {
     }
   });
 
-  it('the record is used once: a second menu command while the palette is still open acts at the caret the reader left, not in the block again', async () => {
+  it('the record is used once: the menu\'s editor command closes the palette, and a second one acts at the caret the reader left, not in the block again', async () => {
     const { a } = await overlayFromSession('split', { caret: OUTSIDE, overlay: 'palette', desktop: true });
     bridge!.emitCommand('edit.heading1');
     expect(a.getText()).toBe('# Title\n\n# hello world\n');
-    expect(paletteHidden()).toBe(false); // a menu command leaves the palette up, as in 0.2.1
+    expect(paletteHidden()).toBe(true); // since 0.3.3: it stayed open in front of the editor that had the keyboard
+    expect(document.activeElement).toBe(content(a));
     a.editor.view.dispatch({ selection: { anchor: OUTSIDE } }); // the reader moves the caret to line 1
     bridge!.emitCommand('edit.heading2');
     expect(a.getText()).toBe('## Title\n\n# hello world\n');
@@ -1154,6 +1155,83 @@ describe('a document loaded while 设置 or the palette is open (CONTRACT §12.6
     await a.loadText('# Other\n', 'other.md');
     expect(a.getText()).toBe('# Other\n');
     expect(document.activeElement).toBe(focused);
+  });
+
+  // 0.3.3. A native menu command bypasses the hold an open overlay has on the keyboard. It must not leave the keyboard
+  // in the editor behind one: up to 0.3.2 the Enter meant for the palette wrote a line into the document.
+  it('编辑 / 分栏 from the native menu while the palette is open: the palette closes, and the editor behind it has the keyboard', async () => {
+    for (const [from, id, to] of [
+      ['split', 'view.mode.edit', 'edit'], ['edit', 'view.mode.split', 'split'], ['preview', 'view.mode.edit', 'edit'],
+      ['preview', 'view.mode.split', 'split'], ['edit', 'view.cycleMode', 'split'], ['split', 'view.mode.split', 'split'],
+      ['edit', 'view.mode.edit', 'edit'],
+    ] as const) for (const before of ['the editor', 'a toolbar button']) {
+      const what = `${from}, ${id}, ${before} focused before`;
+      const a = await start({ [LS_MODE]: from }, { desktop: true });
+      await a.loadText(TEXT, 'a.md');
+      if (before === 'the editor') a.editor.focus();
+      else root.querySelector<HTMLElement>('.mdr-toolbar__btn')!.focus();   // (which the palette gives the focus back to)
+      openOverlay(a, 'palette');
+      bridge!.emitCommand(id);
+      await settle();
+      expect(root.dataset.mode, what).toBe(to);
+      expect(paletteOpen(), what).toBe(false);
+      expect(document.activeElement, what).toBe(content(a));
+      expect(a.getText(), what).toBe(TEXT);
+      stopApp();
+    }
+  });
+
+  it('control: 预览 gives nothing the keyboard, so the palette stays open with it (§12.11)', async () => {
+    for (const id of ['view.mode.preview', 'view.cycleMode'] as const) {
+      const a = await start({ [LS_MODE]: 'split' }, { desktop: true });
+      await a.loadText(TEXT, 'a.md');
+      const focused = openOverlay(a, 'palette');
+      bridge!.emitCommand(id);
+      await settle();
+      expect(localStorage.getItem(LS_MODE), id).toBe('preview');
+      expect(paletteOpen(), id).toBe(true);
+      expect(document.activeElement, id).toBe(focused);
+      stopApp();
+    }
+  });
+
+  it('control: without an overlay the same menu items give the editor the keyboard, as before', async () => {
+    const a = await start({ [LS_MODE]: 'preview' }, { desktop: true });
+    await a.loadText(TEXT, 'a.md');
+    bridge!.emitCommand('view.mode.edit');
+    expect(document.activeElement).toBe(content(a));
+  });
+
+  it('control: 撤销 / 重做 from the native menu while the palette is open are its search field\'s own (G39): the document and the focus stay', async () => {
+    const a = await start({ [LS_MODE]: 'split' }, { desktop: true });
+    await a.loadText(TEXT, 'a.md');
+    a.editor.view.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' });
+    const focused = openOverlay(a, 'palette');
+    for (const id of ['edit.undo', 'edit.redo'] as const) {
+      bridge!.emitCommand(id);
+      expect(a.getText(), id).toBe(`x${TEXT}`);
+      expect(paletteOpen(), id).toBe(true);
+      expect(document.activeElement, id).toBe(focused);
+    }
+  });
+
+  // The palette opened over the question, and what was chosen there changed the document behind it (0.3.2 too).
+  it('under a question the menu does nothing to the window: no mode, no palette, no 标题 1, 撤销 or 重做', async () => {
+    const a = await start({ [LS_MODE]: 'split' }, { desktop: true });
+    await a.loadText(TEXT, 'a.md');
+    a.editor.view.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' });
+    bridge!.emitCommand('app.closeRequested');
+    await settle();
+    expect(dialogUp()).toBe(true);
+    const focused = document.activeElement;
+    for (const id of ['view.mode.edit', 'view.mode.preview', 'view.cycleMode', 'view.palette', 'edit.heading1', 'edit.undo', 'edit.redo'] as const) {
+      bridge!.emitCommand(id);
+      expect(document.activeElement, id).toBe(focused);
+      expect(a.getText(), id).toBe(`x${TEXT}`);
+      expect(paletteOpen(), id).toBe(false);
+      expect(localStorage.getItem(LS_MODE), id).toBe('split');
+    }
+    expect(dialogUp()).toBe(true);
   });
 
   it('and with 设置 open, that hook\'s load leaves the panel open with its focus (the app\'s own loads never close it)', async () => {

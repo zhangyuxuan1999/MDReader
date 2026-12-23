@@ -63,9 +63,11 @@ describe('REV-1: a RAWTEXT / RCDATA element hides tags from rawHtmlReserved', ()
     ['iframe inline, data-l', 'a <iframe><!--</iframe><b data-l="9">x</b>--> b', 'b[data-l="9"]'],
     ['script inline, data-l', 'a <script><!--</script><b data-l="9">x</b>--> b', 'b[data-l="9"]'],
   ];
+  // Since 0.3.3 those in a paragraph plant nothing: to Markdown their end tag is in a comment, so the renderer shows the
+  // opening tag as it is written (CONTRACT §12.14 (n)), and the comment is one to the browser too. The flag is set as before.
   for (const [name, src, sel] of cases) {
     it(`bypass: ${name}`, () => {
-      expect(probe(src, sel), src).toEqual({ planted: true, reserved: true });
+      expect(probe(src, sel), src).toEqual({ planted: name.includes('(html_block)'), reserved: true });
     });
   }
   // No `<!--` at all (so the serializer's 'comment' refusal does not apply): inside <style> the CDATA token is
@@ -74,7 +76,7 @@ describe('REV-1: a RAWTEXT / RCDATA element hides tags from rawHtmlReserved', ()
   // where `<b title="…">` swallows `<span class=` as an attribute value.
   it('bypass: style + CDATA token, no comment (inline, class md-math)', () => {
     const src = 'Read <style><![CDATA[</style x="a><b title="><span class="md-math"><code>X</code></span>"]]> this';
-    expect(probe(src, 'span.md-math'), src).toEqual({ planted: true, reserved: true });
+    expect(probe(src, 'span.md-math'), src).toEqual({ planted: false, reserved: true });   // (0.3.3: `<style>` is text here too)
   });
   it('control: the same names without the trick are flagged', () => {
     expect(probe('<ul><li data-l="-4"><input type="checkbox"> I agree</li></ul>', 'li[data-l="-4"]')).toEqual({ planted: true, reserved: true });
@@ -164,7 +166,7 @@ describe('consequences', () => {
     for (const e of Array.from(w.querySelectorAll('span, font, [style]'))) e.setAttribute('data-mdr-o', '');
     const hints = { ...sourceStyleHints(src), editing: true };
     const baseline = serializeBlock(w, BlockKind.Prose, hints);
-    expect(baselineFaithful(w, BlockKind.Prose, baseline)).toBe(true);  // …and the fidelity gate lets it through
+    expect(baselineFaithful(w, BlockKind.Prose, baseline)).toBe(false);  // (up to 0.3.2 the fidelity gate let it through; 0.3.3 shows `<style>`)
     const p = w.querySelector('p')!;
     (p.lastChild as Text).data += 's';
     const md = serializeBlock(w, BlockKind.Prose, hints);

@@ -98,6 +98,18 @@ export function replacedBytesWarning(info) {
   };
 }
 
+const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+/** A document's link that may be handed to the system: the four schemes the renderer opens outside the app
+ *  (src/preview/interactions.ts, OPEN_EXTERNALLY). Never file:, javascript:, data: or another app's scheme. */
+export function isExternalUrl(url) {
+  try {
+    return EXTERNAL_SCHEMES.has(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
 /** `url` has the origin of `base` (both parsed as URLs; false for an empty base or a bad URL). */
 export function isOnOrigin(base, url) {
   if (!base) return false;

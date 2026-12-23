@@ -82,8 +82,13 @@ vi.mock('../src/preview/scrollSync', () => ({
   }),
 }));
 vi.mock('../src/app/workerClient', () => ({
-  createWorkerClient: () => ({
-    setDoc() {}, edit() {}, viewport() {}, need() {}, setOptions() {}, draft() {},
+  // It answers a document with its structure, as the real one does: until then a switch into 分栏 leaves scroll sync off.
+  createWorkerClient: (on: { onStructure(m: unknown): void }) => ({
+    setDoc(_id: string, version: number) {
+      const stats = { chars: 1, charsNoSpace: 1, cjk: 0, latinWords: 1, lines: 1, readingMinutes: 1 };
+      queueMicrotask(() => on.onStructure({ version, stats, changed: [], blocks: [] }));
+    },
+    edit() {}, viewport() {}, need() {}, setOptions() {}, draft() {},
     exportHtml: async () => '', resync() {}, dispose() {},
   }),
 }));
@@ -1029,6 +1034,41 @@ describe('the top bar and dispose', () => {
     await vi.waitFor(() => expect(chip.getAttribute('aria-expanded')).toBe('true'));
     chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(chip.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('the file chip: the focus a press gives it goes when its list does (预览: the keys that scroll are for the text then); Return on it keeps it', async () => {
+    await start();
+    const chip = root.querySelector<HTMLElement>('.mdr-toolbar__file')!;
+    const press = (on: Element = chip): void => {
+      chip.focus();                                        // (what a mouse does, on an entry too)
+      on.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    };
+    const key = (k: string): void => { chip.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); };
+    const open = (yes: boolean): Promise<void> => vi.waitFor(() => expect(chip.getAttribute('aria-expanded')).toBe(String(yes)));
+    for (const shut of [() => key('Escape'), () => press(), () => press(root.querySelector('.mdr-recent__item')!)]) {
+      press();
+      await open(true);
+      expect(document.activeElement).toBe(chip);
+      shut();
+      await open(false);
+      expect(document.activeElement).toBe(document.body);
+      chip.focus();                                        // (with Tab: Escape has no list to close)
+      key('Escape');
+      expect(document.activeElement).toBe(chip);
+    }
+    chip.focus();
+    for (const k of ['Escape', 'Enter']) {
+      key('Enter');
+      await open(true);
+      key(k);
+      await open(false);
+      expect(document.activeElement).toBe(chip);
+    }
+    key('Enter');                                          // (an entry can only be pressed)
+    await open(true);
+    press(root.querySelector('.mdr-recent__item')!);
+    await open(false);
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('the toolbar\'s tooltips are installed: the gear shows 设置… with ⌘, after the delay, in the overlay', async () => {

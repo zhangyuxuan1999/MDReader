@@ -5,6 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildExportDocument, createProgressTracker, hasMath, planModeSwitch, relocateKatexFonts } from '../src/app/App';
 
 describe('buildExportDocument', () => {
+  it('points a link at the heading it means: the file finds only what is named exactly so (CONTRACT §12.14 (o))', () => {
+    const doc = buildExportDocument({ title: 't', html: '<p><a href="#Usage">to it</a></p><h2 id="usage">Usage</h2>', css: '', theme: 'light' });
+    expect(doc).toContain('<a href="#usage">to it</a>');
+  });
+
   it('inlines the CSS, never links an external stylesheet, and escapes the title', () => {
     const doc = buildExportDocument({ title: 'a<b>&"c"', html: '<p>hi</p>', css: '.x{color:var(--mdr-fg)}', theme: 'dark' });
     expect(doc).toContain('<style>.x{color:var(--mdr-fg)}');

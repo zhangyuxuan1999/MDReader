@@ -22,11 +22,13 @@ import {
 import type { InlineEditApi, InlineEditHost } from './inlineEdit';
 import { INLINE_EDIT_OFF, inlineEditLoaded, loadInlineEdit } from './inlineEditLoader';
 import { DEFAULT_METRICS, HeightModel, estimateHeight, type TypeMetrics } from './heights';
-import { attachInteractions, taskLineIn, type TaskAnswer, type TaskStamp } from './interactions';
+import { attachInteractions, htmlAnchor, taskLineIn, type TaskAnswer, type TaskStamp } from './interactions';
 import { pickFocusElement } from './focusLine';
+import { SCROLL_KEYS } from './keys';
 import { createMountQueue, type QueuedItem } from './mountQueue';
 import { registerPreviewRelayout } from './relayout';
-import { sanitizeToFragment } from './sanitize';
+import { attachShownEnds, attachWholeCopy, HOLDS_END } from './wholeCopy';
+import { sanitizeForView } from './sanitize';
 
 const WINDOW_ABOVE = 1.5, WINDOW_BELOW = 2.5;   // screens, relative to the scroller height
 const EVICT_SCREENS = 20, EVICT_MAX = 300, EVICT_INTERVAL_MS = 500;
@@ -63,6 +65,10 @@ export const PLAIN_NOTE_TEXT = '此段落过长，已按纯文本显示';
  *  measured (ResizeObserver), for at most this long / this many passes (SPEC §5.3, lead decision 6). */
 const ANCHOR_MS = 600, ANCHOR_PASSES = 5, ANCHOR_PX = 1;
 const USER_SCROLL_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
+/** How long after End or Home (⌘↓, ⌘↑) the end of the browser's scroll is still that key's. */
+const EDGE_KEY_MS = 1500;
+/** A line past the end of any document the app can hold. */
+const LAST_LINE = 0x7fffffff;
 /** Line height assumed when the engine reports 'normal' (jsdom always does) or something unreadable: the token
  *  default `--mdr-content-line-height` (tokens.css), so a test environment gets today's estimates. */
 const DEFAULT_LINE_RATIO = 1.75;
@@ -212,6 +218,12 @@ export const createPreview: CreatePreview = (opts) => {
   let winCentre = 0;               // block index at the viewport centre, refreshed with the window
   let vpFirst = 0, vpLast = 0;     // last viewport() sent
   let acceptAll = false, evictionOff = false;
+  /** Blocks a copy waits for (wholeCopy.ts, §12.14): mounted wherever they are, none given back before it lets go.
+   *  `asked` / `ready`: the first block not requested, not seen mounted yet; `done` null once it was called. */
+  let copyHold: { from: number; to: number; asked: number; ready: number; done: ((ok: boolean) => void) | null } | null = null;
+  let copyRaf = 0;
+  /** The blocks a copy had mounted are still there: evict them pass after pass, without waiting for a scroll. */
+  let copyLeft = false;
   let awaitingFirstVisible = false;
   let disposed = false;
   /** Version of the last structure message (full or delta) that was applied; deltas must not go backwards. */
@@ -361,6 +373,7 @@ export const createPreview: CreatePreview = (opts) => {
    */
   function rehome(c: Chunk): void {
     const fresh = c.el.cloneNode(false) as HTMLElement;
+    fresh.classList.remove(HOLDS_END);   // an end that has just left it: attachShownEnds has not heard of it yet
     fresh.append(...c.el.childNodes);
     swapChunk(c, fresh);
   }
@@ -456,12 +469,14 @@ export const createPreview: CreatePreview = (opts) => {
     return false;
   }
 
-  /** Does `chunkEl` hold the focused element or an end of the selection? Moving or emptying it would take them. */
-  function holdsCaret(chunkEl: HTMLElement): boolean {
+  /** Does `part` (a chunk or a block's wrapper) hold the focused element or an end of the selection? Moving or emptying
+   *  it would take them: up to 0.3.2 a selection begun in a block given back after a far scroll began at the start of
+   *  its emptied chunk instead, and a Shift-click selected from there (OFFD-3). */
+  function holdsCaret(part: HTMLElement): boolean {
     const active = document.activeElement;
-    if (active && chunkEl.contains(active)) return true;
+    if (active && part.contains(active)) return true;
     const sel = document.getSelection();
-    return !!sel && ((!!sel.anchorNode && chunkEl.contains(sel.anchorNode)) || (!!sel.focusNode && chunkEl.contains(sel.focusNode)));
+    return !!sel && ((!!sel.anchorNode && part.contains(sel.anchorNode)) || (!!sel.focusNode && part.contains(sel.focusNode)));
   }
 
   /**
@@ -667,7 +682,7 @@ export const createPreview: CreatePreview = (opts) => {
         if (k >= keepFrom && k <= keepTo) continue;
         if (k === editChunk) continue;   // the block being edited keeps its wrapper
         if (ghost && ghost.parentElement === chunks[k].el) continue;   // …and so does an emptied one (U9)
-        if (!chunks[k].live) continue;
+        if (!chunks[k].live || copyHolds(k) || holdsCaret(chunks[k].el)) continue;   // the selection's ends (and the focus) keep theirs
         if (dem-- <= 0) { more = true; break; }
         dematerialize(k);
       }
@@ -776,6 +791,7 @@ export const createPreview: CreatePreview = (opts) => {
     // blocks is still accepted (the worker's responses to edits made just before the command may only be
     // dispatched after it started — dropping them would leave those blocks pending until scrolled to).
     const keepMountAll = mountAllResolve !== null && !reset && nNew > 0;
+    endCopyHold(false);
     if (!keepMountAll) {
       resolveMountAll();
       evictionOff = false;
@@ -885,6 +901,7 @@ export const createPreview: CreatePreview = (opts) => {
 
     // A delta is never a reset, so a running mountAll keeps going (see applyStructure).
     const keepMountAll = mountAllResolve !== null && nNew > 0;
+    endCopyHold(false);
     if (!keepMountAll) {
       resolveMountAll();
       evictionOff = false;
@@ -1076,9 +1093,16 @@ export const createPreview: CreatePreview = (opts) => {
       const i = indexById.get(id)!;
       if (i >= winFirst && i <= winLast) continue;
       if (tops[i] + heights[i] >= lo && tops[i] <= hi) continue;
+      if (copyHold && i >= copyHold.from && i <= copyHold.to) continue;
+      const w = els.get(id);
+      if (w && holdsCaret(w)) continue;   // an end of the selection stays in its text
       evict(id, i);
-      if (++n >= EVICT_MAX) break;
+      if (++n >= EVICT_MAX) {
+        if (copyLeft) scheduleEvict();   // a scroll brings the next pass otherwise
+        return;
+      }
     }
+    copyLeft = false;
   }
 
   /**
@@ -1139,7 +1163,7 @@ export const createPreview: CreatePreview = (opts) => {
    *  of evicting: a block just past the window still holds its wrapper and its old content, so dropping
    *  its refresh would leave it `.is-stale` until the user happened to scroll onto it. */
   function inWindow(i: number): boolean {
-    if (acceptAll) return true;
+    if (acceptAll || (copyHold && i >= copyHold.from && i <= copyHold.to)) return true;
     if (winLast < winFirst) return false;   // empty window (hidden pane): accept nothing (SPEC §9)
     return i >= winFirst - STALE_EVICT_MARGIN && i <= winLast + STALE_EVICT_MARGIN;
   }
@@ -1300,7 +1324,7 @@ export const createPreview: CreatePreview = (opts) => {
       if (q.flags & HTML_FLAG_PLAIN) mountPlain(w, i, q.payload);
       else {
         if (q.flags & HTML_FLAG_TRUSTED) w.innerHTML = q.payload;   // worker-escaped text only (CONTRACT §6)
-        else w.replaceChildren(sanitizeToFragment(q.payload));
+        else w.replaceChildren(sanitizeForView(q.payload));
         wrapCodeFences(w);
       }
     } catch (err) {
@@ -1351,7 +1375,32 @@ export const createPreview: CreatePreview = (opts) => {
     if (Math.abs(again - el.scrollTop) > ANCHOR_PX) el.scrollTop = again;
   }
 
-  const dropAnchor = (): void => { anchor = null; };
+  /** The end or the start of the document, while End or Home (⌘↓, ⌘↑) takes the pane there. The browser scrolls to where
+   *  the end was when the key went down, and what it draws on the way is often much taller than its estimate: up to 0.3.2
+   *  End stopped 1 800 px above the end of README.md, 43 000 px above that of docs/CONTRACT.md, and had to be pressed
+   *  again; Home pressed on the way down stopped halfway. Any other input takes it back, and so does whatever else
+   *  positions the pane (scrollToLine). */
+  let edge: { line: Line; fraction: number; until: number } | null = null;
+  const onDocKey = (e: KeyboardEvent): void => {
+    edge = null;
+    const t = e.target as HTMLElement;
+    if (!SCROLL_KEYS.has(e.key) || e.defaultPrevented || !(t === document.body || (el.contains(t) && !t.isContentEditable))) return;
+    anchor = null;   // (el does not hear a key pressed with the focus nowhere: no pass may take back what it scrolls)
+    if (e.shiftKey) return;
+    const until = performance.now() + EDGE_KEY_MS;
+    if (e.key === 'End' || (e.key === 'ArrowDown' && e.metaKey)) edge = { line: LAST_LINE, fraction: 1, until };
+    else if (e.key === 'Home' || (e.key === 'ArrowUp' && e.metaKey)) edge = { line: 1, fraction: 0, until };
+  };
+  document.addEventListener('keydown', onDocKey);
+  // Once the browser's own scroll is over (an engine without the event leaves it at that).
+  el.addEventListener('scrollend', () => {
+    const to = edge;
+    if (!to || performance.now() >= to.until) return;
+    scrollToLine(to.line, to.fraction);   // (nothing moves when the pane is there: no further scrollend)
+    edge = to;
+  });
+
+  const dropAnchor = (): void => { anchor = null; edge = null; };
   for (const ev of USER_SCROLL_EVENTS) el.addEventListener(ev, dropAnchor, { passive: true, capture: true });
 
   // ---------------------------------------------------------------- observers
@@ -1455,6 +1504,11 @@ export const createPreview: CreatePreview = (opts) => {
     },
     taskLine,                                                 // (U16: the one answer for a tick)
     outline: () => outline,
+    // (From the source: most of the blocks are not in the document.)
+    anchorLine: (name) => (opts.source && model.count > 0
+      ? htmlAnchor(opts.source.read(1, model.startLine(model.count - 1) + model.lineCount(model.count - 1) - 1), name,
+        (line) => { const i = model.indexAtLine(line); return model.kind(i) === BlockKind.Code ? undefined : model.startLine(i); })
+      : undefined),
     isEditing: (t) => inline.isEditingTarget(t),
   });
 
@@ -1629,8 +1683,103 @@ export const createPreview: CreatePreview = (opts) => {
     });
   }
 
+  // ---------------------------------------------------------------- a copy of blocks that are not mounted (§12.14)
+  /** Is a block of chunk `k` one a copy waits for? */
+  function copyHolds(k: number): boolean {
+    if (!copyHold) return false;
+    const from = chunkStarts()[k];
+    return from <= copyHold.to && from + chunks[k].n > copyHold.from;
+  }
+
+  function blocksIn(range: Range): { from: number; to: number } | null {
+    const st = chunkStarts();
+    let from = -1, to = -1;
+    for (let k = 0; k < chunks.length; k++) {
+      const c = chunks[k];
+      if (!range.intersectsNode(c.el)) {
+        if (from >= 0) break;
+        continue;
+      }
+      for (let i = st[k]; i < st[k] + c.n; i++) {
+        if (c.live && !range.intersectsNode(els.get(model.id(i))!)) continue;   // a dormant chunk counts whole
+        if (from < 0) from = i;
+        to = i;
+      }
+    }
+    return from < 0 ? null : { from, to };
+  }
+
+  function isWhole(from: number, to: number): boolean {
+    for (let i = from; i <= to; i++) if (!mounted.has(model.id(i))) return false;
+    return true;
+  }
+
+  /** One ≤ 8 ms step: chunks made live and HTML requested in document order (as mountAllStep), then what has arrived. */
+  function copyStep(): void {
+    copyRaf = 0;
+    const h = copyHold;
+    if (!h) return;
+    const t0 = performance.now();
+    const ids: number[] = [];
+    while (h.asked <= h.to && performance.now() - t0 < MOUNT_SLICE_MS) {
+      const k = chunkAt(h.asked);
+      materialize(k);
+      const end = Math.min(chunkStarts()[k] + chunks[k].n - 1, h.to);
+      for (; h.asked <= end; h.asked++) {
+        const id = model.id(h.asked);
+        if ((!mounted.has(id) || lost.has(id)) && !requested.has(id)) { requested.add(id); ids.push(id); }
+      }
+    }
+    flushChunkHeights();
+    if (ids.length > 0) opts.request(ids);
+    while (h.ready <= h.to && mounted.has(model.id(h.ready))) h.ready++;
+    if (h.ready <= h.to) { copyRaf = requestAnimationFrame(copyStep); return; }
+    const { done } = h;
+    h.done = null;   // the blocks stay until release()
+    done?.(true);
+  }
+
+  /** Lets the copy's blocks go; a copy still waiting for them is told that they will not come. */
+  function endCopyHold(ok: boolean): void {
+    if (copyRaf) { cancelAnimationFrame(copyRaf); copyRaf = 0; }
+    const h = copyHold;
+    if (!h) return;
+    copyHold = null;
+    copyLeft = true;
+    h.done?.(ok);
+    scheduleWindow();
+    scheduleEvict();
+  }
+
+  const shownEnds = attachShownEnds(body);
+  const detachCopy = attachWholeCopy({
+    el,
+    body,
+    markEnds: shownEnds.mark,
+    shown: () => visible && !disposed && model.count > 0,
+    blocksIn,
+    complete: isWhole,
+    source(from, to) {
+      const first = model.startLine(from);
+      return opts.source ? opts.source.read(first, model.startLine(to) + model.lineCount(to) - first).replace(/\n+$/, '') : null;
+    },
+    hold(from, to, done) {
+      endCopyHold(false);
+      copyHold = { from, to, asked: from, ready: from, done };
+      copyRaf = requestAnimationFrame(copyStep);   // never in the copy event: `done` copies again
+    },
+    release() {
+      if (copyHold) copyHold.done = null;
+      endCopyHold(false);
+    },
+  });
+
   // ---------------------------------------------------------------- scrolling
   function scrollToLine(line: Line, fraction = 0, behavior: 'instant' | 'smooth' = 'instant'): void {
+    // A jump after a size change was asked for, in the same frame (another file opened right after ⌘=), is newer than the
+    // place the relayout would put back.
+    if (relayoutRaf) relayoutPos = { line, fraction };
+    edge = null;
     const target = model.lineToScrollTop(line, fraction);
     if (behavior === 'smooth') {
       anchor = null;
@@ -1696,6 +1845,7 @@ export const createPreview: CreatePreview = (opts) => {
   function relayoutNow(pos: { line: Line; fraction: number } | null): void {
     metrics = readMetrics();
     if (model.count === 0) return;
+    endCopyHold(false);
     // Live chunks beyond the materialization margin hold content laid out for the old typography that nobody sees:
     // give them back, so they are re-estimated below and rebuilt (fresh) when the window reaches them. Not the edit
     // session's chunk or the emptied wrapper's (as in syncLiveChunks), nor one holding the focus or the selection.
@@ -1762,7 +1912,7 @@ export const createPreview: CreatePreview = (opts) => {
         // Typography changed while hidden: recalibrate now, before App positions the pane from the model.
         if (relayoutOnShow) { relayoutOnShow = false; relayoutNow(null); }
         scheduleWindow();
-      } else { winFirst = 0; winLast = -1; }
+      } else { winFirst = 0; winLast = -1; endCopyHold(false); }
     },
     mountAll,
     blockOfElement,
@@ -1784,7 +1934,10 @@ export const createPreview: CreatePreview = (opts) => {
       unregisterRelayout();
       resolveMountAll();
       detachInteractions();
+      detachCopy();
+      shownEnds.detach();
       for (const ev of USER_SCROLL_EVENTS) el.removeEventListener(ev, dropAnchor, { capture: true });
+      document.removeEventListener('keydown', onDocKey);
       queue.dispose();
       ro?.disconnect();
       elRo?.disconnect();

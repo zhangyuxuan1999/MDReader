@@ -11,7 +11,6 @@ import {
 import { createRenderCore } from '../src/worker/core';
 import { segmentAll, buildBlocks } from '../src/worker/segmenter';
 import { blockCounts } from '../src/worker/stats';
-import { buildOutline } from '../src/worker/outline';
 
 // ---------------------------------------------------------------- deterministic PRNG
 function rng(seed: number) {
@@ -206,11 +205,12 @@ async function runFuzz(seed: number, steps: number, blocks: number) {
       if (psrc !== src) expect(changed.has(b.id), `${ctx}\nid ${b.id} content changed but not in changed\nOLD:${psrc}\nNEW:${src}`).toBe(true);
     }
 
-    // 4. outline equals a from-scratch build
+    // 4. outline equals the one of the same text loaded afresh (with its reference definitions, CONTRACT §12.14 (o))
     const om = msgs.find((m) => m.type === 'outline') as { items: OutlineEntry[] } | undefined;
     if (om) outline = om.items;
-    const freshBlocks = buildBlocks(lines, (() => { let n = 1; return () => n++; })());
-    const wantOutline = buildOutline(freshBlocks, lines).entries.map((e) => ({ level: e.level, text: e.text, slug: e.slug, line: e.line }));
+    const again = harness();
+    again.core.handle({ type: 'setDoc', docId: 'again', version: 1, text });
+    const wantOutline = ((again.msgs.find((m) => m.type === 'outline') as { items: OutlineEntry[] } | undefined)?.items ?? []).map((e) => ({ level: e.level, text: e.text, slug: e.slug, line: e.line }));
     expect(outline.map((e) => ({ level: e.level, text: e.text, slug: e.slug, line: e.line })), ctx).toEqual(wantOutline);
 
     prev = got;

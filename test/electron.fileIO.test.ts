@@ -223,7 +223,7 @@ describe('createFileMetaStore', () => {
 // ---------------------------------------------------------------- follow-up pass (2026-11-20)
 // Legacy samples come from /usr/bin/iconv (authoritative tables), as bench/electron/hunt-files-corpus.mjs.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { NOT_REGULAR_MESSAGE, scoreLegacy } from '../electron/fileIO.mjs';
+import { gb18030Euro, NOT_REGULAR_MESSAGE, scoreLegacy, suspectedEncoding } from '../electron/fileIO.mjs';
 // S4 (f) (H7): 0.2.0 ships with DECODER_OVERRIDES off, so by default every reading below is the frozen
 // 0.1.0 decoder's. The override cases keep testing the dormant code with `decodeBuffer(buf, true)`;
 // each of them also asserts the default against the fixture.
@@ -420,5 +420,166 @@ describe('readFileInfo — non-regular files', () => {
     const after = file('after-fifo.md');
     await fsp.writeFile(after, ZH, 'utf8');
     expect((await readFileInfo(after, createFileMetaStore())).text).toBe(ZH);
+  });
+});
+
+// ---------------------------------------------------------------- 0.3.3
+describe('GB18030 four-byte characters (the "gbk" decoder reads them; up to 0.3.2 a save refused them)', () => {
+  const EXT_B = String.fromCodePoint(0x20000); // 95 32 82 36
+  const EXT_A = String.fromCodePoint(0x3400); // 81 39 EE 39
+  const EMOJI = String.fromCodePoint(0x1f600);
+  const BYTES = Buffer.from([0xd6, 0xd0, 0x0d, 0x0a, 0x95, 0x32, 0x82, 0x36, 0x81, 0x39, 0xee, 0x39, 0x0d, 0x0a]);
+  const A2E3 = [0xa2, 0xe3];
+
+  it('a file that holds some saves byte for byte, and takes new ones', async () => {
+    const store = createFileMetaStore();
+    const p = file('gb18030.md');
+    await fsp.writeFile(p, BYTES);
+    const info = await readFileInfo(p, store);
+    expect(info).toMatchObject({ text: `中\r\n${EXT_B}${EXT_A}\r\n`, encoding: 'gbk' });
+    await writeFileAtomic(p, info.text, store);
+    expect((await fsp.readFile(p)).equals(BYTES)).toBe(true);
+    await writeFileAtomic(p, `${info.text}${EMOJI}字`, store); // (the second save: the memory of the first is kept)
+    const after = await fsp.readFile(p);
+    expect(after.subarray(0, BYTES.length).equals(BYTES)).toBe(true);
+    expect(new TextDecoder('gb18030', { fatal: true }).decode(after)).toBe(`${info.text}${EMOJI}字`);
+    expect((await readFileInfo(p, createFileMetaStore())).text).toBe(`${info.text}${EMOJI}字`);
+  });
+
+  it('a file without any stays plain GBK: a character outside it is refused as before, so the reader is asked', async () => {
+    const store = createFileMetaStore();
+    const p = file('plain-gbk.md');
+    await fsp.writeFile(p, GBK_BYTES);
+    const info = await readFileInfo(p, store);
+    await expect(writeFileAtomic(p, info.text + EMOJI, store)).rejects.toMatchObject({ code: 'EIO', message: expect.stringContaining('无法表示的字符') });
+    expect((await fsp.readFile(p)).equals(GBK_BYTES)).toBe(true);
+    // 另存为 over a four-byte file starts afresh too (adoptSaveTarget: UTF-8).
+    const q = file('gb18030-target.md');
+    await fsp.writeFile(q, BYTES);
+    await readFileInfo(q, store);
+    await adoptSaveTarget(q, p, store);
+    await writeFileAtomic(q, EMOJI, store);
+    expect((await fsp.readFile(q, 'utf8'))).toBe(EMOJI);
+  });
+
+  // The euro sign is the byte 80 in GBK and A2 E3 in GB18030; the decoder takes both, strict GB18030 programs only the
+  // latter. Written as 80 into a GB18030 file it made the file unreadable for them.
+  it('the euro sign is written the way the file writes it; as A2 E3 when a GB18030 file holds none', async () => {
+    const hex = (s: string): Buffer => Buffer.from(s.replace(/ /g, ''), 'hex');
+    const cases: Array<[string, string, string, string]> = [
+      ['a four-byte character, no euro yet', '95 32 82 36', '€', '95 32 82 36 A2 E3'],
+      ['a four-byte character and A2 E3', '95 32 82 36 A2 E3 31', '€', '95 32 82 36 A2 E3 31 A2 E3'],
+      ['a four-byte character and the byte 80', '95 32 82 36 80 31', '€', '95 32 82 36 80 31 80'],
+      ['A2 E3 alone marks GB18030 (0.3.2 wrote it as 80), so four-byte characters go in', 'D6 D0 A2 E3', EXT_B, 'D6 D0 A2 E3 95 32 82 36'],
+      ['plain GBK stays GBK', 'D6 D0 80', '€', 'D6 D0 80 80'],
+      ['GBK without a euro sign too', 'D6 D0', '€', 'D6 D0 80'],
+    ];
+    for (const [what, before, typed, after] of cases) {
+      const store = createFileMetaStore();
+      const p = file('euro.md');
+      await fsp.writeFile(p, hex(before));
+      const info = await readFileInfo(p, store);
+      expect(info.encoding, what).toBe('gbk');
+      await writeFileAtomic(p, info.text, store);
+      expect((await fsp.readFile(p)).equals(hex(before)), what).toBe(true);
+      await writeFileAtomic(p, info.text + typed, store);
+      expect((await fsp.readFile(p)).toString('hex'), what).toBe(hex(after).toString('hex'));
+    }
+  });
+
+  it('what is written always reads back as the same character; the few that cannot are refused, never replaced', () => {
+    const ok: string[] = [];
+    const refused: number[] = [];
+    for (let cp = 0x80; cp < 0x110000; cp += cp < 0x10000 ? 1 : 97) {
+      if (cp >= 0xd800 && cp < 0xe000) continue;
+      const ch = String.fromCodePoint(cp);
+      try { encodeText(ch, { encoding: 'gbk', gb18030: A2E3 }); ok.push(ch); } catch { refused.push(cp); }
+    }
+    const text = ok.join('');
+    const bytes = encodeText(text, { encoding: 'gbk', gb18030: A2E3 });
+    expect(new TextDecoder('gb18030').decode(bytes) === text).toBe(true);
+    expect(gb18030Euro(text, 'gbk', bytes)).toEqual(A2E3);
+    expect(refused.length).toBeLessThan(40);
+    expect(refused.every((cp) => cp === 0xfffd || cp === 0xe5e5 || (cp >= 0xe000 && cp <= 0xf8ff)), refused.map((c) => c.toString(16)).join()).toBe(true);
+  });
+});
+
+describe('suspectedEncoding: the reader is told, the reading stays (S4 (f))', () => {
+  const suspect = (buf: Buffer): string | null => suspectedEncoding(buf, decodeBuffer(buf));
+  it('Big5, Shift_JIS, EUC-JP, EUC-KR and UTF-16 without a BOM are named; the text is still 0.1.0\'s', async () => {
+    const cases: Array<[string, Buffer]> = [
+      ['big5', iconv(HANT + HANT2, 'BIG5')],
+      ['shift_jis', iconv(JA + JA2, 'SHIFT_JIS')],
+      ['euc-jp', iconv(JA + JA2, 'EUC-JP')], // (its bytes are clean Big5 too: that was the name given at first)
+      ['euc-kr', iconv(KO + KO2, 'EUC-KR')],
+      ['utf-16le', Buffer.from('# Title\n\nplain text line\n', 'utf16le')],
+      ['utf-16be', Buffer.from('# Title\n\nplain text line\n', 'utf16le').swap16()],
+    ];
+    for (const [label, buf] of cases) {
+      expect(suspect(buf), label).toBe(label);
+      const p = file(`suspect-${label}.md`);
+      await fsp.writeFile(p, buf);
+      const store = createFileMetaStore();
+      const info = await readFileInfo(p, store) as { text: string; encoding: string; suspected?: string };
+      expect(info.suspected, label).toBe(label);
+      expect({ text: info.text, encoding: info.encoding }, label).toEqual({ text: asOld(buf).text, encoding: asOld(buf).encoding });
+      if (info.encoding !== 'utf-8') continue;
+      await writeFileAtomic(p, info.text, store); // (the hint changes nothing about a save either)
+      expect((await fsp.readFile(p)).equals(buf), label).toBe(true);
+    }
+  });
+
+  it('Korean with many single letters is not taken for Japanese: in EUC-KR they have the bytes of kana', () => {
+    const chat = Array.from({ length: 5 }, (_, i) => `민수: 오늘 회식 몇 시야? ㅋㅋㅋㅋ\n지영: ${i + 6}시래 ㅎㅎㅎ 늦지 마 ㅠㅠㅠ`).join('\n');
+    const lesson = 'ㄱ ㄴ ㄷ ㄹ ㅁ ㅂ ㅅ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ\nㅏ ㅑ ㅓ ㅕ ㅗ ㅛ ㅜ ㅠ ㅡ ㅣ\n한글의 자음과 모음을 소리 내어 읽고 다섯 번씩 써 보세요. 받침은 다음 시간에 배웁니다.\n';
+    for (const text of [chat, lesson]) expect(suspect(iconv(text, 'EUC-KR')), text.slice(0, 20)).toBe('euc-kr');
+  });
+
+  it('nor for Big5 when half of it is single letters, whose bytes are those of the simplest characters there', () => {
+    const say = ['오늘 뭐해?', '나 지금 집에 있어', '진짜 웃기다', '그래 알았어 내일 보자', '저녁은 뭐 먹을까', '회의가 늦게 끝나서 미안해', '주말에 영화 보러 갈래?', '아 맞다 그 책 다 읽었어'];
+    const laugh = ['ㅋㅋㅋㅋ', 'ㅎㅎㅎ', 'ㅠㅠ', 'ㅇㅇ', 'ㄱㄱ', 'ㅋㅋㅋㅋㅋㅋㅋ', 'ㅜㅜㅜ'];
+    let seed = 5;
+    const next = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+    const said: Record<string, number> = {};
+    for (const letters of [1, 2, 3, 4]) {
+      for (const lines of [8, 60]) {
+        for (let k = 0; k < 20; k++) {
+          const text = Array.from({ length: lines }, () => `${say[next(say.length)]} ${Array.from({ length: letters }, () => laugh[next(laugh.length)]).join(' ')}`).join('\n');
+          const s = String(suspect(iconv(text, 'EUC-KR')));
+          said[s] = (said[s] ?? 0) + 1;
+        }
+      }
+    }
+    expect(said).toEqual({ 'euc-kr': 160 });
+    const simple = '今天不用上班，中午想吃什麼？公司的人都不在，今天之內不必分工。';   // (many of those simple characters)
+    expect(suspect(iconv(simple.repeat(3), 'BIG5'))).not.toBe('euc-kr');
+    // Read as EUC-KR in the first place: nothing to say.
+    const odd = iconv('뷁 ㅋㅋㅋㅋ 쀍 '.repeat(8), 'CP949');
+    expect(suspectedEncoding(odd, { text: new TextDecoder('euc-kr').decode(odd), encoding: 'euc-kr', bom: false })).toBeNull();
+  });
+
+  it('says nothing of files that were read right: GBK, UTF-8, any BOM, Latin, a handful of characters', async () => {
+    for (const [what, buf] of [
+      ['GBK', iconv(ZH, 'GBK')], ['GBK 2', iconv(ZH2, 'GBK')], ['a few GBK characters', GBK_BYTES], ['rare GBK characters', iconv('堃 喆 昇', 'GBK')],
+      ['Japanese saved as GBK', iconv(JA + JA2, 'GBK')], ['Traditional Chinese saved as GBK', iconv(HANT + HANT2, 'GBK')],
+      ['UTF-8', Buffer.from(HANT + JA + KO, 'utf8')], ['ASCII', Buffer.from('# Title\n')], ['empty', Buffer.alloc(0)],
+      ['UTF-16 with a BOM', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('# Title\n', 'utf16le')])],
+      ['windows-1252', iconv(CP1252, 'CP1252')], ['Latin that is clean GBK', iconv(LATIN_TRAP, 'ISO-8859-1')],
+    ] as Array<[string, Buffer]>) expect(suspect(buf), what).toBeNull();
+    const p = file('no-suspect.md');
+    await fsp.writeFile(p, iconv(ZH, 'GBK'));
+    expect(await readFileInfo(p, createFileMetaStore())).not.toHaveProperty('suspected');
+  });
+
+  it('and nothing of any stretch of real Chinese prose saved as GBK', async () => {
+    const prose = (await fsp.readFile(path.join(process.cwd(), 'README.md'), 'utf8')).replace(/\r/g, '');
+    const gbk = (s: string): Buffer => Buffer.from([...s].flatMap((ch) => { try { return [...encodeText(ch, { encoding: 'gbk' })]; } catch { return []; } }));
+    const wrong: string[] = [];
+    for (let at = 0, k = 0; at + 40 < prose.length; at += 211, k++) {
+      const s = prose.slice(at, at + [20, 60, 300, 2000][k % 4]);
+      const said = suspect(gbk(s));
+      if (said) wrong.push(`${said}: ${JSON.stringify(s.slice(0, 40))}`);
+    }
+    expect(wrong).toEqual([]);
   });
 });

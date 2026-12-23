@@ -1,6 +1,7 @@
 // src/preview/scrollSync.ts — editor ⇄ preview scroll synchronisation (SPEC §6). Master election by
 // user input, echo guard via suppressUntil, one settle pass per follow, cursor-follow while typing.
 import { SYNC_SUPPRESS_MS, type CreateScrollSync, type Line, type ScrollSyncApi } from '../shared/types';
+import { SCROLL_KEYS } from './keys';
 
 type Pane = 'editor' | 'preview';
 const MASTER_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown', 'focusin'] as const;
@@ -35,11 +36,37 @@ export const createScrollSync = ((editor, preview, bus): ScrollSyncApi & { maste
 
   const scrollDOM = editor.view.scrollDOM;
   const electEditor = (e: Event): void => { master = 'editor'; if (e.type !== 'focusin') suppressUntil.editor = 0; };
-  const electPreview = (e: Event): void => { master = 'preview'; if (e.type !== 'focusin') suppressUntil.preview = 0; };
+  const isBox = (t: EventTarget | null): boolean => t instanceof HTMLInputElement && t.type === 'checkbox';
+  /** The last press in the preview went down on a checkbox. */
+  let boxPressed = false;
+  /** Ticking a task scrolls nothing, so neither a press on its checkbox (with the focus that gives the box) nor Space on
+   *  it elects the preview: up to 0.3.2 it did, and a scroll event still on its way (the preview settling after a jump)
+   *  then put the editor on the preview's top line. */
+  const electPreview = (e: Event): void => {
+    if (e.type !== 'focusin') boxPressed = e.type === 'pointerdown' && isBox(e.target);
+    if (isBox(e.target) && (boxPressed || (e.type === 'keydown' && (e as KeyboardEvent).key === ' '))) return;
+    master = 'preview';
+    if (e.type !== 'focusin') suppressUntil.preview = 0;
+  };
   for (const ev of MASTER_EVENTS) {
     scrollDOM.addEventListener(ev, electEditor, { passive: true, capture: true });
     preview.el.addEventListener(ev, electPreview, { passive: true, capture: true });
   }
+  /** The pane the last press went down in. With the focus on <body> (after a tick, whose item is rendered anew, or a press
+   *  on the preview's text) the browser scrolls that one with the keys, and neither pane hears them. */
+  const doc = scrollDOM.ownerDocument;
+  let pressedIn: Pane | null = null;
+  const onPress = (e: Event): void => {
+    const t = e.target as Node;
+    pressedIn = scrollDOM.contains(t) ? 'editor' : preview.el.contains(t) ? 'preview' : null;
+  };
+  const onBodyKey = (e: KeyboardEvent): void => {
+    if (!pressedIn || e.target !== doc.body || e.defaultPrevented || !SCROLL_KEYS.has(e.key)) return;
+    master = pressedIn;
+    suppressUntil[pressedIn] = 0;
+  };
+  doc.addEventListener('pointerdown', onPress, true);
+  doc.addEventListener('keydown', onBodyKey, true);
 
   function settle(fn: () => void): void {
     cancelSettle();
@@ -93,14 +120,14 @@ export const createScrollSync = ((editor, preview, bus): ScrollSyncApi & { maste
   /** Positions the preview on (line, fraction), or on its own end when that line cannot reach the top
    *  edge. Returns false when it was already there. */
   function applyPreview(line: Line, fraction: number): boolean {
-    const want = preview.lineToScrollTop(line, fraction);
-    const top = clampPreviewTarget(want);
+    const top = clampPreviewTarget(preview.lineToScrollTop(line, fraction));
     if (Math.abs(preview.el.scrollTop - top) <= 1) return false;
     suppressUntil.preview = now() + SYNC_SUPPRESS_MS;
-    // Clamped: the target is inside the preview's own tail, so align the pane to its end instead of
-    // handing `scrollToLine` a target it can never reach (and re-anchoring to it for 600 ms).
-    if (top < want) preview.el.scrollTop = top;
-    else preview.scrollToLine(line, fraction);
+    // Also when the target lies past the pane's end, where the browser stops: the blocks down there have only estimated
+    // heights until they are drawn, and are often much taller. Up to 0.3.2 the pane was put on that end once, without the
+    // line anchored, and stayed there while the document grew below it: ⌘↓ in the editor left the preview of README.md
+    // 13 000 px (120 lines) short.
+    preview.scrollToLine(line, fraction);
     return true;
   }
 
@@ -193,6 +220,8 @@ export const createScrollSync = ((editor, preview, bus): ScrollSyncApi & { maste
         scrollDOM.removeEventListener(ev, electEditor, { capture: true });
         preview.el.removeEventListener(ev, electPreview, { capture: true });
       }
+      doc.removeEventListener('pointerdown', onPress, true);
+      doc.removeEventListener('keydown', onBodyKey, true);
       offEditorScroll(); offPreviewScroll(); offCursor(); offGoto();
       cancelSettle();
     },

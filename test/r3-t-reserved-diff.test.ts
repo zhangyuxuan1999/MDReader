@@ -147,7 +147,8 @@ describe('U15 differential: a document-supplied reserved name in the block DOM m
   it('the absorbed-tag shapes: document text read into a tag a raw-HTML token left open is flagged', () => {
     const docs: Pair[] = [
       ["<div>\n<b title='\n\n' data-l=7 x='a' <input type=\"checkbox\">\n\n</div>", "<div>\n<b title='\n\n' data-q=7 x='a' <input type=\"checkbox\">\n\n</div>"],
-      ["<pre title='</pre>\n' class=md-math x='a'", "<pre title='</pre>\n' class=qd-math x='a'"],
+      // (in a container: without it the text below `<pre …</pre>` is a block of its own since 0.3.3, and no tag's)
+      ["<div>\n\n<pre title='</pre>\n' class=md-math x='a'\n\n</div>", "<div>\n\n<pre title='</pre>\n' class=qd-math x='a'\n\n</div>"],
       ["<p>\n<span title='\n\n' class=md-math x='a'\n\n'\n\n</p>", "<p>\n<span title='\n\n' class=qd-math x='a'\n\n'\n\n</p>"],
     ];
     for (const [a, b] of docs) {
@@ -160,6 +161,7 @@ describe('U15 differential: a document-supplied reserved name in the block DOM m
       });
       expect(planted, a).toBeGreaterThan(0);   // the browser really builds the forged name from the paragraph's text
     }
+    expect(mountBlocks("<pre title='</pre>\n' class=md-math x='a'", true).map((b) => b.src)).toEqual(["<pre title='</pre>", "' class=md-math x='a'"]);
   });
 
   it('names that reach the DOM only through Markdown never are the document\'s', () => {

@@ -6,6 +6,9 @@
 // that is on disk.
 //   saveas-close: the untitled buffer, 另存为 (the panel stubbed to answer a path at once), close, 不保存; relaunch.
 //   save-close:   a file, ⌘S, close, 不保存; relaunch, the file handed over by the shell again.
+// CONTRACT §12.14 (k): 不保存 waits for the write, at most 1.5 s, and leaves no draft of what is on disk. With C7_DELAY=900
+// (the write's delay in ms; 2500 without it) each case is judged: the file is whole and the relaunch offers nothing. A
+// slower write may still leave a draft: OBS only.
 //   MDR_C7_TMP=<scratch> MDR_TARGET=dev MDR_DEV_URL=http://localhost:5465/ node bench/electron/r7-c7-desk.mjs [case ...]
 //   MDR_C7_TMP=<scratch> MDR_APP_DIR=release/baseline-0.2.0.noindex node bench/electron/r7-c7-desk.mjs [case ...]
 // Launch only through ./_electron.mjs (isolated profile). No full screen. Global timeout 110 s. Prints OBS lines.
@@ -20,6 +23,14 @@ const DEV = process.env.MDR_TARGET === 'dev';
 const DIR = DEV ? ROOT : path.resolve(ROOT, process.env.MDR_APP_DIR || 'release/baseline-0.2.0.noindex');
 if (DEV && !process.env.MDR_DEV_URL) { console.log('MDR_TARGET=dev needs MDR_DEV_URL'); process.exit(2); }
 const ONLY = process.argv.slice(2);
+const DELAY = Number(process.env.C7_DELAY || 2500);
+let failed = 0;
+/** Under the limit of 1.5 s the outcome is fixed. */
+function judge(name, ok) {
+  if (DELAY > 1200) return;
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}: written in ${DELAY} ms, 不保存 meanwhile: the file is whole and no draft is offered`);
+}
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(process.env.MDR_C7_TMP || os.tmpdir(), 'c7-desk-')));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let app = null, page = null;
@@ -78,7 +89,7 @@ const CASES = {
     const target = path.join(TMP, 'saved-as.md');
     await launch(prof);
     await app.evaluate(({ dialog }, t) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: t }); }, target);
-    await slowWrites(2500);
+    await slowWrites(DELAY);
     await typeEnd('untitled words');
     await page.keyboard.press('Meta+Shift+s');
     await sleep(400);
@@ -89,6 +100,7 @@ const CASES = {
     await sleep(2000);
     const o = { ...c, saved, relaunch: { title: await title(), text: await text(), toasts: await toasts() } };
     console.log('OBS saveas-close', JSON.stringify(o));
+    judge('saveas-close', (saved ?? '').includes('untitled words') && !o.relaunch.toasts.some((t) => t.includes('草稿')) && !o.relaunch.text.includes('untitled words'));
   },
   async 'save-close'(prof) {
     const a = path.join(TMP, 'k1.md');
@@ -96,7 +108,7 @@ const CASES = {
     await launch(prof);
     await emitOpen(a);
     await until(async () => (await text()).includes('K1'));
-    await slowWrites(2500);
+    await slowWrites(DELAY);
     await typeEnd('typed');
     await page.evaluate(() => document.querySelector('.cm-content').focus());
     await page.keyboard.press('Meta+s');
@@ -110,6 +122,7 @@ const CASES = {
     await sleep(1500);
     const o = { ...c, d1, relaunch: { title: await title(), text: await text(), toasts: await toasts() } };
     console.log('OBS save-close', JSON.stringify(o));
+    judge('save-close', d1.includes('typed') && !o.relaunch.toasts.some((t) => t.includes('草稿')));
   },
 };
 try {
@@ -124,5 +137,5 @@ try {
   await quit();
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log(`r7-c7-desk ${DEV ? 'dev' : DIR} done`);
-  process.exit(0);
+  process.exit(failed ? 1 : 0);
 }

@@ -7,7 +7,7 @@ import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { history, isolateHistory, undo } from '@codemirror/commands';
 import { createBus } from '../src/shared/bus';
-import { LS_PREVIEW_EDIT, type AppEvents, type OpenedFile, type PreviewApi, type PreviewOptions, type SaveResult } from '../src/shared/types';
+import { LS_PREVIEW_EDIT, type AppEvents, type OpenedFile, type PreviewApi, type PreviewOptions, type SaveResult, type WorkerClientHandlers } from '../src/shared/types';
 import {
   commonEnds,
   createPreviewEdit,
@@ -437,6 +437,7 @@ const hoisted = vi.hoisted(() => ({
   previewOpts: null as PreviewOptions | null,
   preview: null as (PreviewApi & { calls: string[]; editable: boolean }) | null,
   saves: [] as string[],
+  workerHandlers: null as WorkerClientHandlers | null,
 }));
 
 vi.mock('../src/preview/createPreview', () => ({
@@ -479,8 +480,8 @@ vi.mock('../src/preview/scrollSync', () => ({
   createScrollSync: () => ({ setEnabled() {}, syncNow() {}, dispose() {} }),
 }));
 vi.mock('../src/app/workerClient', () => ({
-  createWorkerClient: () => ({
-    setDoc() {}, edit() {}, viewport() {}, need() {}, setOptions() {}, draft() {},
+  createWorkerClient: (h: WorkerClientHandlers) => ({
+    setDoc() { hoisted.workerHandlers = h; }, edit() {}, viewport() {}, need() {}, setOptions() {}, draft() {},
     exportHtml: async () => '', resync() {}, dispose() {},
   }),
 }));
@@ -919,6 +920,33 @@ describe('createApp wiring', () => {
         expect(a.editor.hasFocus()).toBe(false);
       });
     }
+
+    for (const on of ['0', '1']) it(`预览 (switch ${on}): the changed block is scrolled to when it is off screen, only then, without the focus`, async () => {
+      const a = await start({ [LS_PREVIEW_EDIT]: on });
+      await a.loadText('one\n\ntwo\n\nthree', 'doc.md');
+      typed(a, 'one\n\ntwo\n\nthree'.length, ' more');
+      a.registry.run('view.mode.preview');
+      (document.activeElement as HTMLElement | null)?.blur();
+      await frames();
+      const p = hoisted.preview!;
+      Object.defineProperty(p.el, 'clientHeight', { value: 100, configurable: true });
+      p.lineToScrollTop = (line: number, f: number) => (line - 1 + f) * 100;   // line 5: 400–500 px
+      p.scrollTopToLine = (y: number) => ({ line: Math.floor(y / 100) + 1, fraction: (y % 100) / 100 });
+      const scrolls = vi.spyOn(p, 'scrollToLine').mockImplementation((line: number, f: number) => { p.el.scrollTop = p.lineToScrollTop(line, f); });
+      const structure = () => hoisted.workerHandlers!.onStructureDelta({ version: a.editor.version, changed: [], inserted: [], stats: {} } as never);
+      const active = document.activeElement;
+      modKey(document.body, 'z');
+      expect(scrolls).not.toHaveBeenCalled();                    // not before the preview has the new structure
+      structure();
+      expect(scrolls.mock.calls).toEqual([[5, 0.75]]);           // the end of line 5, a quarter down the pane (showChange.test.ts)
+      p.el.scrollTop = 400;                                      // the change is on screen
+      p.elementOfBlock = () => document.createElement('section');
+      modKey(document.body, 'z', true);
+      structure();
+      expect(scrolls).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(active);
+      expect(a.layout.getMode()).toBe('preview');
+    });
 
     it('ten presses in a row: ten steps, each notification marked, the focus never moves', async () => {
       const a = await start({ [LS_PREVIEW_EDIT]: '0' });

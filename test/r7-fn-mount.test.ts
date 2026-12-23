@@ -6,16 +6,18 @@
 // In Chromium `<?form>` is a processing instruction named "form", on which DOMPurify 3.4 throws "Illegal invocation"
 // (its clobbering probe calls Element's `attributes` getter on it). jsdom's parser reads it as a comment and does not
 // throw, so the throw is reproduced here by wrapping the real sanitizer: any payload holding `<?form` throws as in
-// Chromium, everything else goes through the real sanitizeToFragment. bench/verify/r7-fn-san.mjs covers the real throw.
+// Chromium, everything else goes through the real sanitizer. bench/verify/r7-fn-san.mjs covers the real throw.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/preview/sanitize', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/preview/sanitize')>();
   return {
     ...real,
-    sanitizeToFragment: (html: string): DocumentFragment => {
+    // (what the preview mounts since 0.3.3: the real one shows a `<?form` block without the instruction, see
+    // test/sanitize-instruction.test.ts; here it stands for anything DOMPurify may still throw on)
+    sanitizeForView: (html: string): DocumentFragment => {
       if (/<\?form/i.test(html)) throw new TypeError('Illegal invocation');
-      return real.sanitizeToFragment(html);
+      return real.sanitizeForView(html);
     },
   };
 });

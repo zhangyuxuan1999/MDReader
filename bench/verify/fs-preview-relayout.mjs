@@ -21,20 +21,18 @@
 //      (§12.3(b)'s re-home; the fresh element is never laid out under display:none, so later updates leave it alone —
 //      re-homing on every update cost 0.3–1 ms each), and after 预览 at line 6000 (chunk 0 live, skipped) its height
 //      is its --chunk-h and the drift 0 ± 2 px (0.2.1, which never re-homes, drifts ~1120 px there). Two hidden periods.
-//   G. Fix round 4j, keep (v4i:final findings), large.md in 预览, 预览可编辑 off: a selection end in a chunk that is given
-//      back and built again gets 0.2.1's answers. 0.2.1 keeps every chunk element and never writes the selection; the
-//      tree keeps the element of a chunk with an end inside it, or between two chunks past the next one (§12.3 (a),
-//      (b); fix round 4l), and never writes the selection either. Each case: the chunk built again is the SAME element,
-//      the ends and their roles are where the
-//      eviction left them (an end at (the chunk's element, 0)), the direction is unchanged, no selectionchange fires.
-//      A caret clicked into chunk 0 (still a Caret, 'none'); a click + Shift+click range chunk 0 → 3; mouse ranges
-//      chunk 1 → 4 dragged forwards and backwards ('none'), then Shift+← ×3 extends the start (end kept) and Shift+→
-//      ×3 the end; a range made 'forward' with Shift+→ stays 'forward'; after a backward drag chunk 8 → 2 the focus
-//      line stays where the drag left it (no focus:line event); Shift+click after a double-click drag (word) and a
-//      triple-click drag (paragraph) moves the end / start where the same Shift+click without the far scroll does; a
-//      press held in chunk 4 while the preview scrolls far and back (alone, and with a backward range into chunk 3)
-//      goes on from the start of chunk 4 to the pointer. Rounds 4h / 4i (a Selection write after a fresh element)
-//      fail these. With the selection outside the preview, then at (article, 0): a walk builds 20+ chunks, each in a
+//   G. Fix round 4j, keep, as amended by CONTRACT §12.14 (d) (0.3.3), large.md in 预览, 预览可编辑 off: the ends of a
+//      selection stay in their text however far the preview scrolls. The chunk that holds one is not given back and
+//      stays laid out (up to 0.3.2 the end went to (the chunk's element, 0), and with it the text between), and the
+//      preview never writes the selection. Each case: after a far scroll, and after the way back, the ends (block and
+//      offset), their roles and the direction are those the reader made, and no selectionchange fires. A caret clicked
+//      into chunk 0; a click + Shift+click range chunk 0 → 3; mouse ranges chunk 1 → 4 dragged forwards and backwards
+//      ('none'), then Shift+← ×3 moves the start and Shift+→ ×3 the end, each alone; a range made 'forward' with
+//      Shift+→ stays 'forward'; after a backward drag chunk 8 → 2 the focus line stays where the drag left it (no
+//      focus:line event); Shift+click after a double-click drag (word) and a triple-click drag (paragraph) moves the
+//      end / start where the same Shift+click without the far scroll does; a press held in chunk 4 while the preview
+//      scrolls far and back (alone, and with a backward range into chunk 3) goes on from where it was pressed. With the
+//      selection outside the preview, then at (article, 0): a walk builds 20+ chunks, each in a
 //      fresh element (inserted), no selectionchange. Article level (fix round 4l, position): an end between two chunks
 //      — a caret at (article, 11), a range (article, 11)..(chunk 12, 0), (article, 8)..(article, 11), (chunk 9, 0)..
 //      (article, 11), a caret at (article, 10), and v4j:final's real undo route (a paste, a click into it, ⌘Z) — then
@@ -42,7 +40,7 @@
 //      copy of the selection (getComposedRanges(), read only) must equal the API's Range, and toString(), ⌘C (the
 //      page's clipboard), Shift+← ×3 and a Shift+click must answer as from the API's Range written back (0.2.1's
 //      answers: its copy always equals the Range). Round 4j's file fails 30 G and I checks (27 article-level, I1 and
-//      I2 twice). On 0.2.1's sources every G check passes except the two walks (0.2.1 never inserts a chunk element).
+//      I2 twice).
 //   H. Fix round 4j, keep (§12.3 (a)): the paths that write a dormant chunk's --chunk-h and build it before the next
 //      rendering update, large.md, each in a fresh page; after settling the drift (DOM − model) is 0 ± 2 px and the
 //      place kept. H1: 预览 read at block 6000, 编辑, the editor at block 1300, the font 16 → 19 px while hidden, 预览
@@ -686,19 +684,20 @@ const J = (x) => JSON.stringify(x);
  *  recorded under that name before (G.refs). */
 const chunkEl = (e, k, dormant, same) => e?.at === 'chunk element' && e.chunk === k && e.off === 0
   && (dormant === undefined || e.dormant === dormant) && (same === undefined || e.same === same);
+/** The same ends in their text, the same roles, type and direction. */
+const sameEnds = (x, y) => x.a?.at === 'block' && x.f?.at === 'block' && P(x.a) === P(y.a) && P(x.f) === P(y.f) && x.type === y.type && x.dir === y.dir;
 /** The ends in a short form: b<block>:<t>, C<chunk>[d]:<offset>, A:<offset>. */
 const P = (e) => (!e ? '-' : e.at === 'block' ? `b${e.block}:${e.t}` : e.at === 'chunk element' ? `C${e.chunk}${e.dormant ? 'd' : ''}${e.same ? `=${e.same}` : ''}:${e.off}` : e.at === 'article' ? `A:${e.off}` : e.at);
 const S2 = (s) => `${s.dir} ${s.type} ${P(s.a)}..${P(s.f)} (${s.len} chars, focus line ${s.tint})`;
 
 /**
- * Part G (fix round 4j, keep; fix round 4l): a selection end in a chunk that is given back and built again gets
- * 0.2.1's answers. 0.2.1 keeps every chunk element and never writes the selection; the tree keeps the element of a
- * chunk with an end inside it, or between two chunks past the next one (fix round 4l: an end right after the chunk
- * stays after the fresh element), and never writes the selection either. Run on 0.2.1's sources, every check passes
- * except the two walks (0.2.1 inserts no chunk element).
+ * Part G (fix round 4j, keep; fix round 4l; CONTRACT §12.14 (d)): the ends of a selection stay in their text however far
+ * the preview scrolls: the chunk that holds one is not given back. The tree keeps the element of a chunk with an end
+ * inside it, or between two chunks past the next one (fix round 4l: an end right after the chunk stays after the fresh
+ * element), and never writes the selection.
  */
 async function partG() {
-  console.log('--- G. large.md 预览, 预览可编辑 off: a selection end in a chunk given back and built again (fix round 4j: 0.2.1\'s answers)');
+  console.log('--- G. large.md 预览, 预览可编辑 off: the ends of a selection stay in their text (§12.14 (d))');
   const sub = new Set((process.env.GSUB || 'base,mouse,focus,gran,held,article').split(','));
   if (sub.has('base')) {
     const { ctx, page, errors, sel, count, refs } = await openG();
@@ -713,10 +712,9 @@ async function partG() {
     await gotoBlock(page, 0);
     const back = await sel();
     const backN = await count();
-    check(clicked.a?.chunk === 0 && clicked.a.at === 'block' && chunkEl(evicted.a, 0, true, 'c0') && chunkEl(evicted.f, 0, true, 'c0'),
-      'G caret: clicked in chunk 0, given back with it', `clicked ${S2(clicked)}; after the far scroll ${S2(evicted)}`);
-    check(chunkEl(back.a, 0, false, 'c0') && chunkEl(back.f, 0, false, 'c0') && back.type === 'Caret' && back.dir === 'none' && backN.n === 0,
-      'G caret: chunk 0 built again in the same element; the caret still at (it, 0), type Caret, direction none, no selectionchange (0.2.1)',
+    check(clicked.a?.chunk === 0 && clicked.type === 'Caret' && sameEnds(clicked, evicted),
+      'G caret: clicked in chunk 0, still in its text after a far scroll', `clicked ${S2(clicked)}; after the far scroll ${S2(evicted)}`);
+    check(sameEnds(clicked, back) && backN.n === 0, 'G caret: back at chunk 0, the caret where it was clicked, no selectionchange',
       `${S2(back)}; ${backN.n} selectionchange`);
 
     // a range from chunk 0 to chunk 3 (block 800 is in chunk 3), made with a click and a Shift+click
@@ -736,12 +734,10 @@ async function partG() {
     await gotoBlock(page, 0);
     const top = await sel();
     const topN = await count();
-    check(made.a?.chunk === 0 && made.f?.chunk === 3 && chunkEl(gone.a, 0, true, 'c0') && chunkEl(gone.f, 3, true, 'c3'),
-      'G range: chunk 0 → chunk 3, both given back', `made ${S2(made)}; after the far scroll ${S2(gone)}`);
-    check(chunkEl(mid.a, 0, true, 'c0') && chunkEl(mid.f, 3, false, 'c3') && midN.n === 0,
-      'G range: chunk 3 built again in the same element → the focus still at (it, 0), the anchor kept, no selectionchange (0.2.1)', `${S2(mid)}; ${midN.n} selectionchange`);
-    check(chunkEl(top.a, 0, false, 'c0') && chunkEl(top.f, 3, false, 'c3') && top.dir === made.dir && topN.n === 0,
-      'G range: chunk 0 built again in the same element → the anchor still at (it, 0), the focus kept, no selectionchange (0.2.1)', `${S2(top)}; ${topN.n} selectionchange`);
+    check(made.a?.chunk === 0 && made.f?.chunk === 3 && sameEnds(made, gone),
+      'G range: chunk 0 → chunk 3, both ends in their text after a far scroll', `made ${S2(made)}; after the far scroll ${S2(gone)}`);
+    check(sameEnds(made, mid) && midN.n === 0, 'G range: back at its focus, the same ends, no selectionchange', `${S2(mid)}; ${midN.n} selectionchange`);
+    check(sameEnds(made, top) && topN.n === 0, 'G range: back at its anchor, the same ends, no selectionchange', `${S2(top)}; ${topN.n} selectionchange`);
 
     // no end in or right after a chunk: a walk down large.md and back builds 20+ chunks, each in a fresh element
     // (§12.3 (a)); the selection is not touched (0.2.1 builds them in their old elements: no element inserted)
@@ -777,10 +773,10 @@ async function partG() {
 }
 
 /** Part G: a mouse range chunk 1 → chunk 4 (blocks 262 and 1100), dragged forwards or backwards ('none' on macOS); a
- *  far scroll gives both chunks back, then chunk 4 is built again, then chunk 1; then Shift+← or Shift+→ ×3. Each case
- *  in a fresh page. On 0.2.1 the ends, their roles and 'none' stay, and the keys extend the range from its start
- *  (Shift+←) or its end (Shift+→). Rounds 4h / 4i put the ends back: 'forward' / 'backward' (4h), or the anchor at the
- *  earlier end (4i). */
+ *  far scroll and back, first to chunk 4, then to chunk 1; then Shift+← or Shift+→ ×3. Each case in a fresh page. The
+ *  ends, their roles and 'none' stay, and the keys move the range's start (Shift+←) or its end (Shift+→) and nothing
+ *  else. (With the chunk of the far end kept but skipped by content-visibility, Chromium moved that end to the next text
+ *  it had laid out: class holds-end, src/preview/wholeCopy.ts.) */
 async function partGMouse() {
   for (const [backward, key] of [[false, 'Shift+ArrowLeft'], [false, 'Shift+ArrowRight'], [true, 'Shift+ArrowLeft'], [true, 'Shift+ArrowRight']]) {
     const name = `G mouse range dragged ${backward ? 'backwards' : 'forwards'}, then ${key.replace('Shift+Arrow', 'Shift+')}`;
@@ -803,14 +799,13 @@ async function partGMouse() {
     await sleep(250);
     const after = await sel();
     const d = await page.evaluate(() => window.__fsG.delta());
-    check(made.dir === 'none' && made.a?.chunk === ka && made.f?.chunk === kf && chunkEl(gone.a, ka, true, `c${ka}`) && chunkEl(gone.f, kf, true, `c${kf}`),
-      `${name}: made non-directional, both chunks given back`, `made ${S2(made)}; after the far scroll ${S2(gone)}`);
-    check(back.dir === 'none' && back.type === 'Range' && chunkEl(back.a, ka, false, `c${ka}`) && chunkEl(back.f, kf, false, `c${kf}`) && midN.n === 0 && backN.n === 0,
-      `${name}: chunks 4 and 1 built again in the same elements → anchor (chunk ${ka}, 0), focus (chunk ${kf}, 0), still 'none', no selectionchange (0.2.1)`,
+    check(made.dir === 'none' && made.a?.chunk === ka && made.f?.chunk === kf && sameEnds(made, gone),
+      `${name}: made non-directional, both ends in their text after a far scroll`, `made ${S2(made)}; after the far scroll ${S2(gone)}`);
+    check(sameEnds(made, back) && midN.n === 0 && backN.n === 0, `${name}: back at both, the same ends, still 'none', no selectionchange`,
       `${S2(back)}; selectionchange ${midN.n} + ${backN.n}`);
     const ok = key === 'Shift+ArrowLeft' ? d && d.startChars < 0 && d.endChars === 0 && after.dir === 'backward'
-      : d && d.endChars > 0 && after.dir === 'forward';
-    check(!!ok, `${name}: ${key === 'Shift+ArrowLeft' ? 'its start extended, its end kept' : 'its end extended'} (0.2.1's answer)`,
+      : d && d.endChars > 0 && d.startChars === 0 && after.dir === 'forward';
+    check(!!ok, `${name}: ${key === 'Shift+ArrowLeft' ? 'its start extended, its end kept' : 'its end extended, its start kept'}`,
       `start ${d?.startChars} chars, end ${d?.endChars} chars against the range before the keys; now ${S2(after)}`);
     check(errors.length === 0, `${name}: page errors`, errors.length ? errors.slice(0, 3).join(' | ') : 'none');
     await ctx.close();
@@ -839,15 +834,14 @@ async function partGFocusLine() {
   await gotoBlock(page, 506);
   const backN = await count();
   const back = await sel();
-  check(made.dir === 'forward' && made.a?.chunk === 1 && made.f?.chunk === 2 && chunkEl(gone.a, 1, true, 'c1') && chunkEl(gone.f, 2, true, 'c2'),
-    'G Shift+arrows range chunk 1 → chunk 2: made \'forward\', both chunks given back', `made ${S2(made)}; after the far scroll ${S2(gone)}`);
-  check(back.dir === 'forward' && chunkEl(back.a, 1, false, 'c1') && chunkEl(back.f, 2, false, 'c2') && backN.n === 0,
-    'G Shift+arrows range: chunks 1 and 2 built again in the same elements → still \'forward\', anchor (chunk 1, 0), focus (chunk 2, 0), no selectionchange (0.2.1)',
+  check(made.dir === 'forward' && made.a?.chunk === 1 && made.f?.chunk === 2 && sameEnds(made, gone),
+    'G Shift+arrows range chunk 1 → chunk 2: made \'forward\', both ends in their text after a far scroll', `made ${S2(made)}; after the far scroll ${S2(gone)}`);
+  check(sameEnds(made, back) && backN.n === 0, 'G Shift+arrows range: back there, the same ends, still \'forward\', no selectionchange',
     `${S2(back)}; ${backN.n} selectionchange`);
 
   // a backward drag from block 2100 (chunk 8) up to block 520 (chunk 2): the focus line is where the drag left it.
-  // Up to block 400 chunk 8 is given back while chunk 2 is kept; back at block 2100 chunk 8 is built again. 0.2.1 moves
-  // neither end nor the focus line (round 4i's put-back made the earlier end the anchor, and the focus line followed).
+  // Up to block 400 and back at block 2100: neither end moves, nor the focus line (round 4i's put-back made the earlier
+  // end the anchor, and the focus line followed).
   await page.evaluate(() => getSelection().removeAllRanges());
   await drag(page, 2100, 520);
   await sleep(200);
@@ -860,10 +854,10 @@ async function partGFocusLine() {
   await sleep(300);
   const back2 = await sel();
   const n2 = await count();
-  check(dragged.dir === 'none' && dragged.a?.chunk === 8 && dragged.f?.chunk === 2 && chunkEl(far.a, 8, true, 'c8') && far.f?.chunk === 2,
-    'G backward drag chunk 8 → chunk 2: chunk 8 given back, chunk 2 kept', `dragged ${S2(dragged)}; at block 400 ${S2(far)}`);
-  check(chunkEl(back2.a, 8, false, 'c8') && back2.f?.chunk === 2 && back2.dir === 'none' && n2.n === 0 && n2.fl.length === 0 && back2.tint === dragged.tint,
-    'G backward drag: chunk 8 built again in the same element → the same ends, no selectionchange, the focus line where the drag left it (0.2.1)',
+  check(dragged.dir === 'none' && dragged.a?.chunk === 8 && dragged.f?.chunk === 2 && sameEnds(dragged, far),
+    'G backward drag chunk 8 → chunk 2: both ends in their text at block 400', `dragged ${S2(dragged)}; at block 400 ${S2(far)}`);
+  check(sameEnds(dragged, back2) && n2.n === 0 && n2.fl.length === 0 && back2.tint === dragged.tint,
+    'G backward drag: back at block 2100, the same ends, no selectionchange, the focus line where the drag left it',
     `${S2(back2)}; ${n2.n} selectionchange, focus:line events ${J(n2.fl)}; the focus line was on block ${dragged.tint}`);
   check(errors.length === 0, 'G Shift+arrows range / backward drag: page errors', errors.length ? errors.slice(0, 3).join(' | ') : 'none');
   await ctx.close();
@@ -904,8 +898,8 @@ async function partGGranularity() {
     await gotoBlock(page, at);
     await shiftClick(await paraPoint(page, { id: q.block }));
     const after = await sel();
-    check(chunkEl(back.a, ka, false, `c${ka}`) && chunkEl(back.f, kf, false, `c${kf}`) && back.dir === made.dir && backN.n === 0,
-      `${name}: chunks 4 and 1 built again in the same elements, the same ends, no selectionchange (0.2.1)`, `made ${S2(made)}; built again ${S2(back)}; ${backN.n} selectionchange`);
+    check(made.a?.chunk === ka && made.f?.chunk === kf && sameEnds(made, back) && backN.n === 0,
+      `${name}: a far scroll and back, the same ends, no selectionchange`, `made ${S2(made)}; built again ${S2(back)}; ${backN.n} selectionchange`);
     const got = P(side === 'end' ? after.e : after.s), want = P(side === 'end' ? ctl.e : ctl.s);
     check(after.type === 'Range' && got === want && got.startsWith(`b${q.block}:`),
       `${name}: the Shift+click on block ${q.block} moves the ${side} to ${want}, as without the far scroll (0.2.1's granularity)`,
@@ -918,11 +912,9 @@ async function partGGranularity() {
 }
 
 /** Part G: a press held while the preview scrolls far and back (v4i:final's hold-far-down and hold-range-bwd). The
- *  press is in chunk 4 (block 1100); held, a far scroll (block 4000) gives chunk 4 back — the press end goes to (its
- *  element, 0) — and the way back builds it again, still held; then a move and the release. On 0.2.1 the drag goes on
- *  from where the eviction left that end, chunk 4's first text (b1025:0..b1134:2, and with a backward range first
- *  dragged into chunk 3, b1025:0..b1004:2); a put-back made Chromium start the drag again at the pointer (a caret), or
- *  (4i) anchored the range at chunk 3's first text. */
+ *  press is in chunk 4 (block 1100); held, a far scroll (block 4000) and the way back, still held; then a move and the
+ *  release. The drag goes on from where it was pressed (up to 0.3.2 from the start of chunk 4, where the eviction left
+ *  that end; a put-back made Chromium start the drag again at the pointer, or (4i) at chunk 3's first text). */
 async function partGHeld() {
   const { ctx, page, errors, sel, count, refs } = await openG();
   for (const [name, into, back] of [['G press held in chunk 4 while scrolling far and back', -1, 1130], ['G backward range chunk 4 → chunk 3 held while scrolling far and back', 1000, 1000]]) {
@@ -955,12 +947,11 @@ async function partGHeld() {
     await page.mouse.up();
     await sleep(250);
     const after = await sel();
-    const b4 = await page.evaluate(() => window.__fsG.firstBlock(4));
-    check(chunkEl(far.a, 4, true, 'c4') && chunkEl(built.a, 4, false, 'c4') && n.n === 0,
-      `${name}: chunk 4 given back and built again in the same element, the press end at (it, 0), no selectionchange (0.2.1)`,
+    check(held.a?.chunk === 4 && P(held.a) === P(far.a) && P(held.a) === P(built.a) && P(held.f) === P(built.f) && n.n === 0,
+      `${name}: the press end stays where it was pressed, no selectionchange`,
       `pressed in block ${p1.block}: ${S2(held)}; far ${S2(far)}; built again ${S2(built)}; ${n.n} selectionchange`);
-    check(after.type === 'Range' && (chunkEl(after.a, 4, false) || (after.a?.block === b4 && after.a.t === 0)) && after.f?.block === p3.block,
-      `${name}: released in block ${p3.block}, the range runs from the start of chunk 4 (block ${b4}) to the pointer (0.2.1)`, S2(after));
+    check(after.type === 'Range' && P(after.a) === P(held.a) && after.f?.block === p3.block,
+      `${name}: released in block ${p3.block}, the range runs from the press to the pointer`, S2(after));
     await page.mouse.click(p3.x, p3.y);
     await sleep(200);
   }
@@ -1082,12 +1073,21 @@ async function editAt(page, at, paste) {
     return at.map(([idx]) => idx);
   }, [at.map(([idx, n, tag]) => [idx, PARA(tag, n, 'A paragraph long enough to wrap in the preview pane.')]), paste]);
 }
-/** ⌘C with the page's clipboard: a sentinel first; null when nothing was copied (the sentinel stayed). */
+/** ⌘C with the page's clipboard: a sentinel first; null when nothing was copied (the sentinel stayed). The preview
+ *  mounts the blocks a copy needs and gives them back after it (§12.14 (b)): waits until the count stays the same. */
 async function copied(page) {
   const sentinel = `SENTINEL-${Math.random()}`;
-  await page.evaluate((t) => navigator.clipboard.writeText(t), sentinel);
+  await page.evaluate((t) => {
+    const G = window.__fsG;
+    if (!G.notes) document.addEventListener('mdr:copy-note', (e) => G.notes.push(e.detail));
+    G.notes = [];
+    return navigator.clipboard.writeText(t);
+  }, sentinel);
   await page.keyboard.press('Meta+c');
   await sleep(400);
+  const mounted = () => page.evaluate(() => (window.__fsG.notes[0] === 'wait' && window.__fsG.notes.length === 1 ? 'waiting' : window.__mdr.app.preview.mountedCount()));
+  let last = await mounted();
+  for (let i = 0, still = 0; i < 120 && still < 6; i++) { await sleep(100); const n = await mounted(); still = n === last && n !== 'waiting' ? still + 1 : 0; last = n; }
   return page.evaluate(async (snt) => { const t = await navigator.clipboard.readText(); return t === snt ? null : { len: t.length, hash: window.__fsG.hash(t) }; }, sentinel);
 }
 async function stableG(page) {
@@ -1186,15 +1186,15 @@ async function gArticleCase(place, path, act) {
       `${name} (${act} page): Chromium's copy (getComposedRanges) is the API's Range after the ${path === 'mat' ? 'build' : 're-home'} and on screen; the ends where they were placed (0.2.1)`,
       `placed ${out.placed.api}; S0 api ${out.S0.api} own ${out.S0.own}; S1 api ${out.S1.api} own ${out.S1.own}; chunk elements inserted${out.edit9 ? ` by the edit in chunk 9 [${out.edit9.made}], in chunk 10 [${out.edit10.made}],` : ''} at S0 [${out.S0.made}], S1 [${out.S1.made}]; selectionchange ${out.S0.n} + ${out.S1.n}`);
     if (act === 'keys') {
+      const c1 = await copied(page);   // toString() reads what is mounted: both after a copy, in the same state
       const t1 = await E(() => window.__fsG.text());
-      const c1 = await copied(page);
       for (let i = 0; i < 3; i++) { await page.keyboard.press('Shift+ArrowLeft'); await sleep(90); }
       await sleep(300);
       const k1 = await E(() => window.__fsG.now());
       await E(() => window.__fsG.restore());                                               // the reference: the API's Range written back
       await sleep(200);
-      const t2 = await E(() => window.__fsG.text());
       const c2 = await copied(page);
+      const t2 = await E(() => window.__fsG.text());
       for (let i = 0; i < 3; i++) { await page.keyboard.press('Shift+ArrowLeft'); await sleep(90); }
       await sleep(300);
       const k2 = await E(() => window.__fsG.now());

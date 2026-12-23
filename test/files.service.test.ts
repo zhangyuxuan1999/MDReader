@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFileServiceWith, isMarkdownDrop, isMarkdownFile, UNTITLED_ID } from '../src/files/fileService';
+import { createFileServiceWith, droppedMarkdown, isMarkdownDrop, isMarkdownFile, lostBytes, UNTITLED_ID } from '../src/files/fileService';
 import type { FileBackend } from '../src/files/fsaBackend';
 import { legacyDocId } from '../src/files/legacyBackend';
 import type { OpenedFile, RecentEntry, RecentStore, SaveResult } from '../src/shared/types';
@@ -161,5 +161,67 @@ describe('isMarkdownFile / isMarkdownDrop', () => {
     expect(isMarkdownDrop({ items: [{ kind: 'file', type: 'text/markdown' }], files: [] } as unknown as DataTransfer)).toBe(true);
     expect(isMarkdownDrop({ items: [{ kind: 'file', type: 'image/png' }], files: [] } as unknown as DataTransfer)).toBe(false);
     expect(isMarkdownDrop({ items: [], files: [] } as unknown as DataTransfer)).toBe(false);
+  });
+
+  // J24: up to 0.3.2 only the first dropped file was looked at.
+  it('several files: the first Markdown one is the drop, wherever it stands; none is refused', async () => {
+    const png = new File([new Uint8Array([0x89])], 'pic.png', { type: 'image/png' });
+    const folder = new File([], 'notes');
+    const md = new File(['# one'], 'one.md', { type: 'text/markdown' });
+    const md2 = new File(['# two'], 'two.md', { type: 'text/markdown' });
+    const item = (f: File, handle?: unknown) => ({ kind: 'file', type: f.type, getAsFile: () => f, ...(handle ? { getAsFileSystemHandle: async () => handle } : {}) });
+    const drop = (files: File[], items = files.map((f) => item(f))) => ({ items, files } as unknown as DataTransfer);
+    const text = { kind: 'string', type: 'text/uri-list', getAsFile: () => null };
+    expect(isMarkdownDrop(drop([png, folder, md, md2]))).toBe(true);
+    expect(droppedMarkdown(drop([png, folder, md, md2]))).toBe(md);
+    expect(isMarkdownDrop(drop([png, folder]))).toBe(false);
+    expect(droppedMarkdown(drop([png, folder]))).toBeUndefined();
+    const svc = createFileServiceWith(fakeBackend(), memRecent());
+    // By its File (no handles), by its handle (which then writes back), and without any item at all.
+    expect(await svc.fromDrop(drop([png, folder, md, md2]))).toMatchObject({ name: 'one.md', text: '# one', source: 'legacy' });
+    const handles = [item(png, fakeHandle('/d/pic.png')), item(md, fakeHandle('/d/one.md', '# one')), item(md2, fakeHandle('/d/two.md', '# two'))];
+    expect(await svc.fromDrop(drop([png, md, md2], [text, ...handles] as never))).toMatchObject({ name: 'one.md', text: '# one', source: 'fsa' });
+    expect(await svc.fromDrop(drop([png, md], []))).toMatchObject({ name: 'one.md', source: 'legacy' });
+    expect(await svc.fromDrop(drop([png, folder]))).toBeNull();
+  });
+
+  // A folder is dropped as a File too. Named like a document it was taken for one: the drop failed, or the document
+  // dropped with it did not open.
+  it('a folder named like a document never stands in for one', async () => {
+    const isDir = (yes: boolean) => ({ webkitGetAsEntry: () => ({ isDirectory: yes, isFile: !yes }) });
+    const folder = new File([], 'x.md');
+    const md = new File(['# one'], 'one.md', { type: 'text/markdown' });
+    const read = vi.fn(async () => { throw new DOMException('gone', 'NotFoundError'); });
+    const item = (f: File, dir: boolean, handles = false) => ({
+      kind: 'file', type: f.type, getAsFile: () => f, ...isDir(dir),
+      ...(handles ? { getAsFileSystemHandle: dir ? read : async () => fakeHandle(`/d/${f.name}`, '# one') } : {}),
+    });
+    const drop = (files: File[], items: unknown[]) => ({ items, files } as unknown as DataTransfer);
+    const text = { kind: 'string', type: 'text/uri-list', getAsFile: () => null, webkitGetAsEntry: () => null };
+    const both = drop([folder, md], [text, item(folder, true), item(md, false)]);
+    expect(droppedMarkdown(both)).toBe(md);
+    expect(droppedMarkdown(drop([], [item(folder, true), item(md, false)]))).toBe(md);     // files not listed: by the items
+    const svc = createFileServiceWith(fakeBackend(), memRecent());
+    expect(await svc.fromDrop(both)).toMatchObject({ name: 'one.md', text: '# one', source: 'legacy' });
+    expect(await svc.fromDrop(drop([folder, md], [item(folder, true, true), item(md, false, true)]))).toMatchObject({ name: 'one.md', source: 'fsa' });
+    // Alone it is still "the" file of the drop (the desktop shell says that it is a folder); the web version opens nothing.
+    const alone = drop([folder], [item(folder, true, true)]);
+    expect(droppedMarkdown(alone)).toBe(folder);
+    expect(await svc.fromDrop(alone)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    // Lists that do not pair up (no browser does this) say nothing about folders: the first name decides, as before.
+    expect(droppedMarkdown(drop([folder, md], [item(folder, true)]))).toBe(folder);
+  });
+
+  it('a file whose bytes are not UTF-8 is marked (a save would lose them); valid UTF-8 is not, U+FFFD of its own or not', async () => {
+    const svc = createFileServiceWith(fakeBackend(), memRecent());
+    const open = async (data: BlobPart): Promise<OpenedFile> => {
+      const f = new File([data], 'a.md');
+      return (await svc.fromDrop({ items: [], files: [f] } as unknown as DataTransfer))!;
+    };
+    expect(lostBytes(await open(new Uint8Array([0x23, 0x20, 0xd6, 0xd0, 0xce, 0xc4])))).toBe(true); // GBK
+    expect(lostBytes(await open(new Uint8Array([0x61, 0xff, 0x62])))).toBe(true);
+    expect(lostBytes(await open('# 中文\n'))).toBe(false);
+    expect(lostBytes(await open(`a ${String.fromCharCode(0xfffd)} b`))).toBe(false);
   });
 });

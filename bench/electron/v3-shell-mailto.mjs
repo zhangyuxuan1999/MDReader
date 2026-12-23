@@ -41,7 +41,8 @@ try {
   if (editOn) { await L.menuClick(app, 'view.togglePreviewEdit'); await sleep(400); }
   const rows = [];
   for (const [id, md] of LINKS) {
-    const txt = md.match(/\[([^\]]+)\]|>([^<]+)<|<([^>]+)>/).slice(1).find(Boolean);
+    // the link's words: [words](…), <a …>words</a>, or the address of an autolink
+    const txt = (md.match(/^\[([^\]]+)\]/) ?? md.match(/>([^<]+)</) ?? md.match(/^<([^>]+)>$/))[1];
     const b = await page.evaluate((t) => {
       const a = [...document.querySelectorAll('.mdr-preview__body a')].find((x) => x.textContent.trim() === t);
       if (!a) return null;

@@ -21,7 +21,7 @@
 //    just outside it; an inline element without attributes and without content (the HTML parser leaves
 //    such copies of an unclosed <strong> or <a> behind when it reconstructs formatting after a block).
 import { BlockKind, DEFAULT_RENDER_OPTIONS, HTML_FLAG_PLAIN, HTML_FLAG_RESERVED, HTML_FLAG_TRUSTED } from '../shared/types';
-import { createMarkdownWith, type Markdown } from '../worker/md';
+import { createMarkdownWith, type BlockEnv, type Markdown } from '../worker/md';
 import { escapeHtml } from '../worker/math';
 import { sanitizeToFragment } from './sanitize';
 
@@ -102,7 +102,7 @@ function renderer(): Markdown {
   return m;
 }
 
-interface SourceRendering { html: string; flags: number; links: string[]; code: string[] }
+interface SourceRendering { html: string; flags: number; links: string[]; code: string[]; tagsSettled: boolean }
 let sink: { links: string[]; code: string[] } | null = null;
 let lastRendering: { markdown: string; r: SourceRendering } | null = null;
 /** The gate's rendering of a block's SOURCE `markdown` (sourceHidden, sanitizerKept: the same source at one session start
@@ -111,9 +111,10 @@ function sourceRendered(markdown: string): SourceRendering {
   if (lastRendering && lastRendering.markdown === markdown) return lastRendering.r;
   const s = { links: [] as string[], code: [] as string[] };
   sink = s;
+  const env: BlockEnv = { references: {} };
   let r;
-  try { r = renderer().renderBlock(markdown, { references: {} }); } finally { sink = null; }
-  const out: SourceRendering = { html: r.html, flags: r.flags, links: s.links, code: s.code };
+  try { r = renderer().renderBlock(markdown, env); } finally { sink = null; }
+  const out: SourceRendering = { html: r.html, flags: r.flags, links: s.links, code: s.code, tagsSettled: env.tagsSettled === true };
   lastRendering = { markdown, r: out };
   return out;
 }
@@ -151,14 +152,15 @@ export function renderedShows(markdown: string): { shows: string; links: readonl
  *  processing instruction (`<?x?>`, which the HTML parser reads as a comment) needs its counterpart too: it renders
  *  nothing, but the session would delete it from the source just the same. False when not, when the sanitizer throws,
  *  or when the block would not render as HTML (PLAIN, reserved: the gate refuses it anyway). A block the worker renders
- *  from code alone (TRUSTED) is mounted without the sanitizer: true.
+ *  from code alone (TRUSTED) is mounted without the sanitizer: true. False too when the renderer itself did not leave a
+ *  raw tag as it is written (worker/tags.ts, CONTRACT §12.14 (n)): the session would write it back as text.
  *  Integrator, round 6: called for EVERY block (a Markdown-only one too: the sanitizer trims a title or alt with edge
  *  spaces and removes one holding `-->`). `shown`, the block as mounted, may not hold more links without a URL or images
  *  without a source than the inert rendering: the rendering here has no reference definitions, so only the mounted
  *  block shows a URL the sanitizer took from a definition in another block (`[x][r]` with `[r]: obsidian://open`). */
 export function sanitizerKept(markdown: string, shown?: ParentNode): boolean {
   const r = sourceRendered(markdown);
-  if (r.flags & (HTML_FLAG_PLAIN | HTML_FLAG_RESERVED)) return false;
+  if (r.flags & (HTML_FLAG_PLAIN | HTML_FLAG_RESERVED) || r.tagsSettled) return false;
   if (r.flags & HTML_FLAG_TRUSTED) return true;
   let clean: DocumentFragment;
   try { clean = sanitizeToFragment(r.html); } catch { return false; }

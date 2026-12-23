@@ -181,9 +181,10 @@ function fireAll(sim: Sim): { prevented: string[]; stopped: string[]; mutations:
   vi.advanceTimersByTime(5000);
   const recs = mo.takeRecords();
   if (process.env.R4IF_DEBUG) for (const m of recs) console.log('MUT', m.type, m.attributeName, (m.target as Element).className ?? m.target.nodeName, m.oldValue);
-  // the focus line (CONTRACT §9: a click tints its line, in 0.1.1 too) is interactions' own, not the editing code's
+  // the focus line (CONTRACT §9: a click tints its line, in 0.1.1 too) is interactions' own, not the editing code's, and
+  // the mark on the chunk that holds an end of the selection is wholeCopy's (§12.14 (d), since 0.3.3)
   const mutations = recs.filter((m) => !(m.type === 'attributes' && m.attributeName === 'class'
-    && ((m.oldValue ?? '').includes('is-focus') !== (m.target as Element).classList.contains('is-focus')))).length;
+    && ['is-focus', 'holds-end'].some((c) => (m.oldValue ?? '').includes(c) !== (m.target as Element).classList.contains(c)))).length;
   mo.disconnect();
   pd.mockRestore(); sp.mockRestore(); sip.mockRestore();
   return { prevented, stopped, mutations, selection: selBefore() === sel0 ? 'same' : `${sel0} -> ${selBefore()}`, focus: document.activeElement, writes: sim.writes - writes0, timers: vi.getTimerCount() };

@@ -59,7 +59,8 @@ const LIST = /^ {0,3}([-*+]|\d{1,9}[.)])(\s|$)/;
 const LIST_MARKER = /^( {0,3})([-*+]|\d{1,9}[.)])( {1,4})(?=\S)|^( {0,3})([-*+]|\d{1,9}[.)])( {5,}|\s*$)/;
 const QUOTE = /^ {0,3}>/;
 const HTML_KIND = /^ {0,3}<[a-zA-Z!/?]/;
-const TABLE_DELIM = /^ {0,3}\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+/** (`- | -` is an item of a list to markdown-it, and `-` alone an underline.) */
+const TABLE_DELIM = /^ {0,3}(?=[|:]|-\S)\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const SETEXT = /^ {0,3}(=+|-+)\s*$/;
 /** Label of a reference definition: `]` may appear escaped (`[a\]b]: url`). The colon may be followed by
  *  the destination with no whitespace at all (`[a]:/url` is a definition in CommonMark and markdown-it),
@@ -87,8 +88,9 @@ export const HTML_GLUE_MAX_LINES = 400;
 
 const enum St { Text, Fence, Html, Math }
 
-/** Scanner state for the non-TEXT modes (module-level: scans are synchronous and never nested). */
-const S = { st: St.Text, fenceChar: 96, fenceLen: 0, close: HTML1_CLOSE };
+/** Scanner state for the non-TEXT modes (module-level: scans are synchronous and never nested). `fenceCol`: of a fence on the
+ *  line of a list item's marker, the column it is in. */
+const S = { st: St.Text, fenceChar: 96, fenceLen: 0, fenceCol: 0, close: HTML1_CLOSE };
 
 function isBlank(line: string): boolean {
   return line.length === 0 || BLANK.test(line);
@@ -145,6 +147,36 @@ export function isHtmlBlockStart(line: string): boolean {
   return HTML1_OPEN.test(line) || COMMENT_OPEN.test(line) || HTML_OTHER.test(line) || HTML6.test(line) || HTML7.test(line);
 }
 
+/** Does it end where it closes itself, with `</pre>`, `</script>` …, `-->`, and not at a blank line? The next line is Markdown
+ *  again: `<!-- generated -->` and `# Title` right below it (CONTRACT §12.14 (p)). */
+function endsItself(line: string): boolean {
+  return HTML1_OPEN.test(line) || COMMENT_OPEN.test(line);
+}
+
+/** … and with what: `line` begins it. */
+const endOf = (line: string): RegExp => (COMMENT_OPEN.test(line) ? COMMENT_CLOSE : HTML1_CLOSE);
+
+/** What stands behind that end in its line, without further comments. (One that is left open is taken to the end of the
+ *  line at once: a search from each `<!--` of a long line takes minutes.) */
+function behindEnd(line: string, end: RegExp): string {
+  const m = end.exec(line);
+  if (!m) return '';
+  return line.slice(m.index + m[0].length).replace(/<!--(?:[^]*?-->|[^]*$)/g, (c) => (c.endsWith('-->') ? '' : '<!--')).trimStart();
+}
+
+const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+
+/** Does something that begins in `html` go on in the lines below: `<table>`, `<p align="center">` behind a comment? */
+function goesOn(html: string): boolean {
+  let open = 0;
+  for (const [tag, end, name] of html.matchAll(/<!--|<(\/?)([a-z][^\s/>]*)[^>]*>?/gi)) {
+    if (!tag.endsWith('>')) return true;
+    if (end) open = Math.max(0, open - 1);
+    else if (!tag.endsWith('/>') && !VOID.test(name)) open++;
+  }
+  return open > 0;
+}
+
 /** HTML block types 1–6 — the only ones that may interrupt a paragraph, so they turn the rest of a
  *  running block into raw HTML (type 7 needs a preceding blank line and is therefore not included). */
 export function htmlInterruptsParagraph(line: string): boolean {
@@ -157,7 +189,7 @@ export function htmlInterruptsParagraph(line: string): boolean {
  * Does `line` start a list that markdown-it would render as a new list (SPEC 4.3, fix round)?
  * Lists always start a block, so blank-separated items and continuation paragraphs stay in one List
  * block and the nested-heading rule applies. `interrupt` is set when the running block's last line can
- * be a paragraph continuation (CommonMark: only a non-empty item, and an ordered one starting at 1,
+ * be a paragraph's (CommonMark: only a non-empty item, and an ordered one starting at 1,
  * may interrupt a paragraph); a thematic break or a setext underline is not a list.
  */
 export function startsListBlock(line: string, interrupt: boolean): boolean {
@@ -188,40 +220,45 @@ function tagBalance(line: string, tag: string): number {
   if (line.indexOf('<') < 0) return 0;
   let re = tagRes.get(tag);
   if (!re) {
-    re = new RegExp(`<(/?)${tag}(?=[\\s>/])[^>]*>`, 'gi');
+    re = new RegExp(`<(/?)${tag}(?=[\\s>/])[^>]*>?`, 'gi');
     tagRes.set(tag, re);
   }
   re.lastIndex = 0;
   let n = 0;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(line)) !== null) {
+  while ((m = re.exec(line)) !== null && m[0].endsWith('>')) {
     if (m[1] === '/') n--;
     else if (!m[0].endsWith('/>')) n++;
   }
   return n;
 }
 
-/** Enters FENCE / HTML1 / MATH state when `line` opens one that it does not also close. */
-function openState(line: string): void {
+/** A fence right behind the marker of a list item, or of an item in an item: `1. ```bash`. */
+const ITEM_FENCE = /^( {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4})+)(`{3,}(?=[^`]*$)|~{3,})/;
+
+/** Enters FENCE / HTML1 / MATH state when `line` opens one that it does not also close. `items`: a list can be here. */
+function openState(line: string, items: boolean): void {
   const p = construct(line);
   if (p < 0) return;
   const c = line.charCodeAt(p);
+  S.fenceCol = 0;
   if (c === 96 || c === 126) {
     const m = FENCE_OPEN.exec(line);
     if (!m || (c === 96 && m[2].indexOf('`') >= 0)) return;
     S.st = St.Fence;
     S.fenceChar = c;
     S.fenceLen = m[1].length;
+  } else if (items && c < 60 && (line.indexOf('```') > 0 || line.indexOf('~~~') > 0)) {
+    const m = ITEM_FENCE.exec(line);
+    if (!m) return;
+    S.st = St.Fence;
+    S.fenceChar = m[2].charCodeAt(0);
+    S.fenceLen = m[2].length;
+    S.fenceCol = m[1].length;
   } else if (c === 60) {
-    if (HTML1_OPEN.test(line)) {
-      if (!HTML1_CLOSE.test(line)) {
-        S.st = St.Html;
-        S.close = HTML1_CLOSE;
-      }
-    } else if (COMMENT_OPEN.test(line) && !COMMENT_CLOSE.test(line)) {
-      S.st = St.Html;
-      S.close = COMMENT_CLOSE;
-    }
+    if (!endsItself(line) || endOf(line).test(line)) return;
+    S.st = St.Html;
+    S.close = endOf(line);
   } else if (c === 36 && MATH_OPEN.test(line)) {
     if (line.indexOf('$$', p + 2) < 0) S.st = St.Math;
   }
@@ -229,11 +266,18 @@ function openState(line: string): void {
 
 function closes(line: string): boolean {
   if (S.st === St.Fence) {
-    const m = FENCE_CLOSE.exec(line);
+    const inside = indentOf(line) - S.fenceCol;
+    if (S.fenceCol && (inside < 0 || inside > 3)) return false;
+    const m = FENCE_CLOSE.exec(S.fenceCol ? line.trimStart() : line);
     return m !== null && m[1].charCodeAt(0) === S.fenceChar && m[1].length >= S.fenceLen;
   }
   if (S.st === St.Math) return line.indexOf('$$') >= 0;
   return S.close.test(line);
+}
+
+/** Is `line` behind the list item whose fence this is? It ends with the item. */
+function leavesItem(line: string): boolean {
+  return S.fenceCol > 0 && indentOf(line) < S.fenceCol && !isBlank(line);
 }
 
 function isFenceOpener(line: string): boolean {
@@ -247,6 +291,7 @@ function isFenceOpener(line: string): boolean {
  */
 function tableCells(line: string): number {
   let s = line.trim();
+  if (s === '|') return 0;
   if (s.charCodeAt(0) === 124) s = s.slice(1);
   if (s.length > 0 && s.charCodeAt(s.length - 1) === 124 && s.charCodeAt(s.length - 2) !== 92) s = s.slice(0, -1);
   let n = 1;
@@ -266,7 +311,7 @@ function tableCells(line: string): number {
  */
 function isTableHead(lines: string[], i: number): boolean {
   const head = lines[i];
-  if (head.indexOf('|') < 0 || i + 1 >= lines.length) return false;
+  if (head.indexOf('|') < 0 || i + 1 >= lines.length || isIndentedCode(head)) return false;
   const delim = lines[i + 1];
   return TABLE_DELIM.test(delim) && tableCells(delim) === tableCells(head);
 }
@@ -287,6 +332,12 @@ export function kindOf(lines: string[], i: number): BlockKind {
   } else if (isIndentedCode(line)) return Code;
   if (isTableHead(lines, i)) return Table;
   return Prose;
+}
+
+/** Does this line of a quote end in a paragraph? A line of text below it belongs to that, with no `>` too. */
+function quotesText(line: string): boolean {
+  const s = line.replace(/^[\s>]+/, '');
+  return s !== '' && s.charCodeAt(0) !== 124 && !ATX.test(s) && !HR.test(s) && !SETEXT.test(s) && !isFenceOpener(s) && !isHtmlBlockStart(s);
 }
 
 /** Glue across a blank line (SPEC 4.3.2 + indented code): the block continues with `next`. */
@@ -316,36 +367,67 @@ export function scan(lines: string[], from: number, emit: (start: number, count:
     const start = i;
     const first = lines[i];
     const kind = kindOf(lines, i);
+    if (i + 1 < n && isBlank(first) && kindOf(lines, i + 1) !== Prose) {
+      // the empty line that a text begins with is in the block of a paragraph below it (CONTRACT §11, U14), but not of anything
+      // else: that has to begin its block to be known for what it is
+      i++;
+      if (emit(start, 1, Prose)) return;
+      continue;
+    }
     // (c) a heading nested in a list item (indent ≥ the item's content indent) stays in the list
-    const listIndent = kind === List ? listContentIndent(first) : 0;
+    let itemIndent = kind === List ? listContentIndent(first) : 0;
     const indentedCode = kind === Code && construct(first) < 0;
-    // a list line ends the running block (lists always start a block); `interrupt` blocks whose last
-    // line can be a lazy paragraph continuation only yield to a list that may interrupt a paragraph
-    const listInterrupt = kind !== Heading && kind !== Hr && kind !== Code;
-    // (d) raw HTML (types 1–7): `#` lines are not headings until the block's first blank line
-    let raw = kind === Html && isHtmlBlockStart(first);
+    // a list line ends the running block (lists always start a block); where the line before can be a paragraph's
+    // (`interrupt`), only a list that may interrupt a paragraph does. `rows`: a line of text is one more of the quote or the
+    // table above, which any list ends
+    let interrupt = (kind === Prose && !isBlank(first)) || kind === Html || kind === MathKind;
+    let rows = kind === Table || (kind === Quote && quotesText(first));
+    S.st = St.Text;
+    openState(first, kind === List);
+    i++;
+    // (d) raw HTML (types 1–7): `#` lines are not headings until the block's first blank line, or up to its own end
+    let own = kind === Html && endsItself(first);
+    let raw = kind === Html && !own && isHtmlBlockStart(first);
+    let rawIndent = 0; // raw HTML in a list item ends with it, at a line further left than this
+    let opener = first;
+    if (own) {
+      while (S.st !== St.Text && i < n) if (closes(lines[i++])) S.st = St.Text;
+      const behind = S.st === St.Text ? behindEnd(lines[i - 1], endOf(first)) : '';
+      if (htmlGlue && goesOn(behind)) { // `<!-- logo --><p align="center">`: what is in that stays with it
+        own = false;
+        raw = true;
+        opener = behind;
+      }
+    }
     // (f) README pattern: an unclosed container glues the following blocks up to its closing tag
-    const container = htmlGlue && kind === Html ? containerOpened(first) : null;
+    const container = htmlGlue && kind === Html && !own ? containerOpened(opener) : null;
     // an open tag may span several lines (`<div\n  align="center">`): count it as open and resume the
     // balance scan after the `>` that ends it (a `>` inside a quoted attribute value ends the scan too,
     // which only means the tag counts as open — the region still glues).
     let openTagDone = true;
     let balance = 0;
     if (container !== null) {
-      const gt = first.indexOf('>');
+      const gt = opener.indexOf('>');
       if (gt < 0) {
         balance = 1;
         openTagDone = false;
-      } else balance = tagBalance(first, container);
+      } else balance = tagBalance(opener, container);
     }
     let closerSeen = container !== null && openTagDone && balance <= 0;
-    S.st = St.Text;
-    openState(first);
-    i++;
+    const items = kind === List || container !== null;
     for (;;) {
       if (S.st !== St.Text) {
-        while (i < n && !closes(lines[i])) i++;
-        if (i < n) i++;
+        let left = false;
+        while (i < n && !closes(lines[i]) && !(left = leavesItem(lines[i]))) i++;
+        if (left) {
+          while (isBlank(lines[i - 1])) i--; // the item ends before the blank lines
+          itemIndent = Infinity;
+        } else if (i < n) {
+          if (S.st === St.Html && htmlGlue && goesOn(behindEnd(lines[i], S.close))) raw = true;
+          i++;
+        }
+        interrupt = S.st === St.Math; // (without its formulas a text has lines there, and no block that ends)
+        rows = false;
         S.st = St.Text;
         continue;
       }
@@ -359,15 +441,25 @@ export function scan(lines: string[], from: number, emit: (start: number, count:
         if (j >= n) break;
         if (glues(kind, indentedCode, lines[j])) continue;
         if (container && !closerSeen && j - start < HTML_GLUE_MAX_LINES) {
-          raw = isHtmlBlockStart(lines[j]);
+          raw = isHtmlBlockStart(lines[j]) && !endsItself(lines[j]);
+          rawIndent = indentOf(lines[j]);
           continue;
         }
         break;
       }
-      const inRaw = raw || (container !== null && !closerSeen);
-      if (isAtxHeading(line) && !inRaw && !(kind === List && indentOf(line) >= listIndent)) break;
-      if (!inRaw && kind !== List && startsListBlock(line, listInterrupt)) break;
-      if (container !== null && !closerSeen) {
+      if (own) break;
+      const indent = kind === List || container !== null ? indentOf(line) : 0;
+      if (raw && indent < rawIndent) raw = false;
+      const glued = container !== null && !closerSeen;
+      const inRaw = raw || glued;
+      if (kind === List && !raw && indent < itemIndent) {
+        if (HR.test(line) || QUOTE.test(line) || isFenceOpener(line) || htmlInterruptsParagraph(line)) itemIndent = Infinity; // (the list is over)
+        else if (LIST.test(line)) itemIndent = listContentIndent(line);
+      }
+      if (isAtxHeading(line) && !inRaw && !(kind === List && indent >= itemIndent)) break;
+      if (!inRaw && kind !== List && startsListBlock(line, interrupt)) break;
+      let ended = false;
+      if (glued) {
         if (!openTagDone) {
           const gt = line.indexOf('>');
           if (gt >= 0) {
@@ -376,11 +468,23 @@ export function scan(lines: string[], from: number, emit: (start: number, count:
           }
         } else balance += tagBalance(line, container);
         if (openTagDone && balance <= 0) closerSeen = true;
-      } else if (!raw && htmlInterruptsParagraph(line)) {
-        // an HTML block of types 1–6 interrupts the running block: raw until the next blank line
-        raw = true;
       }
-      openState(line);
+      if (!raw && htmlInterruptsParagraph(line)) {
+        // an HTML block of types 1–6 interrupts the running block: raw until the next blank line, or up to its own end
+        ended = endsItself(line);
+        if (ended && goesOn(behindEnd(line, endOf(line)))) {
+          if (!glued && (kind !== List || indent < itemIndent)) break; // (a block of its own: see `opener`)
+          ended = false;
+        }
+        raw = !ended;
+        rawIndent = kind !== List ? indent : indent >= itemIndent ? itemIndent : 0;
+      }
+      openState(line, items && !raw);
+      if (ended) interrupt = rows = false;
+      else if (QUOTE.test(line)) { interrupt = false; rows = quotesText(line); }
+      else if (HR.test(line) || (interrupt && SETEXT.test(line))) interrupt = rows = false;
+      else if (isTableHead(lines, i)) { interrupt = false; rows = true; }
+      else if (!rows && !isIndentedCode(line)) interrupt = true;
       i++;
     }
     if (emit(start, i - start, kind)) return;
@@ -402,40 +506,18 @@ export function blockSource(lines: string[], b: { startLine: number; lineCount: 
   return b.lineCount === 1 ? lines[s] : lines.slice(s, s + b.lineCount).join('\n');
 }
 
-/** One setext heading inside a prose block: paragraph lines [from, to) (0-based, absolute) underlined at `to`. */
-export interface SetextHeading { level: 1 | 2; from: number; to: number }
-
-/**
- * Setext headings of a prose block (outline only): every `===` / `---` line that follows ≥ 1 paragraph
- * line underlines the paragraph that started after the previous underline (CommonMark: the underline
- * ends the paragraph, so `a\n---\nb\n---` is two h2s).
- */
-export function setextHeadings(lines: string[], b: { kind: BlockKind; startLine: number; lineCount: number }): SetextHeading[] {
-  const out: SetextHeading[] = [];
-  if (b.kind !== Prose || b.lineCount < 2) return out;
-  const s = b.startLine - 1;
-  let e = s + b.lineCount - 1;
-  while (e > s && isBlank(lines[e])) e--;
-  let p = s;
-  for (let i = s; i <= e; i++) {
-    const line = lines[i];
-    if (isBlank(line)) return out;
-    if (!SETEXT.test(line)) continue;
-    if (i === p) {
-      // `---` starting a paragraph is a thematic break; `===` alone is text
-      if (line.trimStart().charCodeAt(0) === 45) p = i + 1;
-      continue;
-    }
-    out.push({ level: line.trimStart().charCodeAt(0) === 61 ? 1 : 2, from: p, to: i });
-    p = i + 1;
+/** Can this block hold an `===` / `---` heading: prose, or what stands right below code, a formula or, with a comment between
+ *  them, a list? A line of dashes can also be a rule or stand in the code: outline.ts lets the parser decide. (Not below a
+ *  rule: that can be the front matter.) */
+export function maySetext(lines: string[], b: { kind: BlockKind; startLine: number; lineCount: number }): boolean {
+  if (b.kind === Hr) return false;
+  for (let i = b.startLine; i < b.startLine - 1 + b.lineCount; i++) {
+    const p = construct(lines[i]);
+    if (p < 0) continue;
+    const c = lines[i].charCodeAt(p);
+    if ((c === 45 || c === 61) && SETEXT.test(lines[i])) return true;
   }
-  return out;
-}
-
-/** Level of the block's first setext heading, or 0. */
-export function setextLevel(lines: string[], b: { kind: BlockKind; startLine: number; lineCount: number }): 1 | 2 | 0 {
-  const h = setextHeadings(lines, b);
-  return h.length ? h[0].level : 0;
+  return false;
 }
 
 /** Largest index whose startLine ≤ line (line beyond the end → last block). */

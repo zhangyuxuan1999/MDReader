@@ -465,7 +465,7 @@ describe('重新载入 in the conflict toast is the reader\'s load (desktop: rel
 describe('every load clears the session records of 设置 and the palette (openFile, CONTRACT §12.6 / §12.7)', () => {
   /** rc.md: line 1 "first para", line 3 "second para", line 5 "third para here". */
   const TXT = 'first para\n\nsecond para\n\nthird para here\n';
-  /** 标题 1 at CodeMirror's caret after a load (setDoc puts it at 0: line 1). */
+  /** 标题 1 at CodeMirror's caret after a load of the same file (it stays where it was: line 1). */
   const AT_CARET = '# first para\n\nsecond para\n\nthird para here\n';
   /** 标题 1 in the session's block (line 5). */
   const IN_BLOCK = 'first para\n\nsecond para\n\n# third para here\n';
@@ -516,7 +516,7 @@ describe('every load clears the session records of 设置 and the palette (openF
     expect(a.getText()).toBe(TXT);
     expect(overlayOpen(o)).toBe(true);
     expect(document.activeElement).toBe(focused);
-    expect(a.editor.view.state.selection.main.head).toBe(0); // CodeMirror's caret: the new document's, line 1
+    expect(a.editor.view.state.selection.main.head).toBe(2); // CodeMirror's caret: where it was, line 1
     if (then === 'an app load, the block re-rendered under its data-id') {
       const now = document.createElement('section');
       now.className = 'md-block';
@@ -535,8 +535,8 @@ describe('every load clears the session records of 设置 and the palette (openF
         bridge!.emitCommand('edit.heading1');
         expect(a.getText()).toBe(then === 'no load' ? IN_BLOCK : AT_CARET);
         expect(document.activeElement).toBe(content(a));
-        expect(panel()).toBeNull(); // a menu command closes 设置; the palette stays up, as in 0.2.1
-        expect(paletteOpen()).toBe(o === 'palette');
+        expect(panel()).toBeNull(); // a menu command closes 设置, and an editor command the palette (since 0.3.3)
+        expect(paletteOpen()).toBe(false);
       });
     }
   }

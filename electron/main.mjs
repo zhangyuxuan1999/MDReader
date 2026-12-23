@@ -12,7 +12,7 @@ import { adoptSaveTarget, createFileMetaStore, readFileInfo, writeFileAtomic } f
 import { buildMenuTemplate } from './menu.mjs';
 import { createOpenFileQueue } from './openQueue.mjs';
 import {
-  isDevReload, isOnOrigin, isValidAbsolutePath, nativeErrorFor, pathsFromArgv, replacedBytesWarning, MARKDOWN_EXTENSIONS, MARKDOWN_EXT_RE,
+  isDevReload, isExternalUrl, isOnOrigin, isValidAbsolutePath, nativeErrorFor, pathsFromArgv, replacedBytesWarning, MARKDOWN_EXTENSIONS, MARKDOWN_EXT_RE,
 } from './paths.mjs';
 import { APP_INDEX_URL, APP_ORIGIN, APP_SCHEME, APP_SCHEME_PRIVILEGES, CSP_DEV, createAppProtocolHandler } from './protocol.mjs';
 import { readWindowState, writeWindowState, MIN_HEIGHT, MIN_WIDTH } from './windowState.mjs';
@@ -399,16 +399,16 @@ function createWindow() {
   win.on('resize', persistSoon);
   win.on('move', persistSoon);
 
-  // External links leave the app; everything else is denied.
+  // External links leave the app (http / https, and since 0.3.3 mailto / tel); everything else is denied.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    if (isExternalUrl(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
   // S3: the window never navigates because of page content. will-navigate fires only for navigations
   // the PAGE starts (a link, location.href, location.reload(), a form); the shell's own loadURL /
   // reload never come here. Every one is cancelled — an app:// link used to replace the app page with
   // a 404 page (window could not close, app could not quit) or reload index.html (unsaved text gone).
-  // http / https still open in the system browser. Only with a dev URL may a reload of the dev page
+  // External links (isExternalUrl) still open outside the app. Only with a dev URL may a reload of the dev page
   // itself pass (Vite's full reload is location.reload()).
   win.webContents.on('will-navigate', (e, url) => {
     if (isDevReload(DEV_URL, win.webContents.getURL(), url)) return;
@@ -426,7 +426,7 @@ function createWindow() {
         }
       }
     }
-    if (/^https?:\/\//i.test(url) && !isDevOrigin(url)) shell.openExternal(url).catch(() => {});
+    if (isExternalUrl(url) && !isDevOrigin(url)) shell.openExternal(url).catch(() => {});
   });
 
   // Dirty guard: the renderer owns the 保存 / 不保存 / 取消 dialog.

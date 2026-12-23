@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { BlockKind } from '../src/shared/types';
 import { applyChange, applyChanges, applyResolved, createDoc, docText, lineStartsOf, normaliseEmpty, offsetToPos, resolveChanges, type Doc } from '../src/worker/doc';
 import {
-  buildBlocks, checkInvariants, indexOfBlockContaining, kindOf, resegmentWindow, segmentAll, setextLevel, setextHeadings,
+  buildBlocks, checkInvariants, indexOfBlockContaining, kindOf, resegmentWindow, segmentAll, maySetext,
   listContentIndent, isHtmlBlockStart, mayDefineReference, HTML_GLUE_MAX_LINES, type Block,
 } from '../src/worker/segmenter';
+import { buildOutline } from '../src/worker/outline';
 
 const fixture = (name: string): string => readFileSync(new URL(`../test-data/${name}`, import.meta.url), 'utf8');
 
@@ -221,28 +222,31 @@ describe('segmentation rules', () => {
     expect(kindOf([''], 0)).toBe(BlockKind.Prose);
   });
 
-  it('detects setext headings for the outline only', () => {
+  it('finds the blocks that can hold a heading underlined with === or ---', () => {
     const lines = ['Title', '===', '', 'Sub', '---', 'x', 'not', '---'];
     const blocks = buildBlocks(lines, allocator());
     expect(shape(blocks)).toEqual([
       [1, 3, BlockKind.Prose],
       [4, 5, BlockKind.Prose],
     ]);
-    expect(setextLevel(lines, blocks[0])).toBe(1);
+    const heads = (l: string[]): unknown[] => buildOutline(buildBlocks(l, allocator()), l).entries.map((e) => [e.level, e.text, e.line]);
     // `Sub\n---\nx\nnot\n---` is two h2 headings in CommonMark (the underline ends the paragraph)
-    expect(setextLevel(lines, blocks[1])).toBe(2);
-    expect(setextHeadings(lines, blocks[1])).toEqual([
-      { level: 2, from: 3, to: 4 },
-      { level: 2, from: 5, to: 7 },
-    ]);
-    const two = buildBlocks(['Sub', '---'], allocator());
-    expect(setextLevel(['Sub', '---'], two[0])).toBe(2);
-    // multi-line paragraph underlined → one heading over both lines; `---` first is a thematic break
-    const multi = ['first line', 'second line', '=========='];
-    expect(setextHeadings(multi, buildBlocks(multi, allocator())[0])).toEqual([{ level: 1, from: 0, to: 2 }]);
-    const hr = ['---', 'text', '---'];
-    expect(setextHeadings(hr, { kind: BlockKind.Prose, startLine: 1, lineCount: 3 })).toEqual([{ level: 2, from: 1, to: 2 }]);
-    expect(setextHeadings(['a', '', 'b', '==='], { kind: BlockKind.Prose, startLine: 1, lineCount: 4 })).toEqual([]);
+    expect(heads(lines)).toEqual([[1, 'Title', 1], [2, 'Sub', 4], [2, 'x not', 6]]);
+    expect(heads(['Sub', '---'])).toEqual([[2, 'Sub', 1]]);
+    // multi-line paragraph underlined → one heading over both lines
+    expect(heads(['first line', 'second line', '=========='])).toEqual([[1, 'first line second line', 1]]);
+    const may = (l: string[], kind = BlockKind.Prose): boolean => maySetext(l, { kind, startLine: 1, lineCount: l.length });
+    expect(may(['a', '---'])).toBe(true);
+    expect(may(['a', '   ===  '])).toBe(true);
+    expect(may(['---', 'a'])).toBe(false); // a rule: nothing is above it
+    expect(may(['a', '    ---'])).toBe(false);
+    expect(may(['a', '--- b'])).toBe(false);
+    expect(may(['a', '', 'b', '==='])).toBe(true);
+    expect(may(['- a', '---'], BlockKind.List)).toBe(true);
+    expect(may(['---', 'a: b', '---'], BlockKind.Hr)).toBe(false); // the front matter
+    expect(may(['a', '---'], BlockKind.Code)).toBe(true);
+    // it looks at the lines of its own block only
+    expect(maySetext(['---', 'a', '---'], { kind: BlockKind.Prose, startLine: 1, lineCount: 2 })).toBe(false);
   });
 
   it('indexOfBlockContaining', () => {

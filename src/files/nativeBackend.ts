@@ -6,7 +6,7 @@ import type { MdrNative, NativeFileError, NativeFileInfo } from '../shared/nativ
 import { getNative } from '../shared/native';
 import type { FileService, OpenedFile, SaveResult } from '../shared/types';
 import { T } from '../shared/i18n';
-import { isMarkdownFile, UNTITLED_ID } from './fileService';
+import { droppedMarkdown, UNTITLED_ID } from './fileService';
 import { legacyDocId } from './legacyBackend';
 
 /** zh-CN strings owned by this module. */
@@ -49,6 +49,21 @@ export function encodingOf(path: string | undefined): string | undefined {
   return path ? encodings.get(path) : undefined;
 }
 
+/** The encoding the shell takes a file for when that is not the one it was read in (fileIO.mjs suspectedEncoding: a Big5
+ *  file read as GBK), by path. Renewed by every open, so a file converted since is no longer reported. */
+const suspects = new Map<string, string>();
+
+function noteSuspected(path: string, encoding: string | undefined): void {
+  suspects.delete(path);
+  if (!path || !encoding) return;
+  suspects.set(path, encoding);
+  while (suspects.size > ENCODING_LIMIT) suspects.delete(suspects.keys().next().value as string);
+}
+
+export function suspectedEncodingOf(path: string | undefined): string | undefined {
+  return path ? suspects.get(path) : undefined;
+}
+
 /** True for a file whose bytes are not UTF-8 — it is written back in its own encoding, and a
  *  character outside that encoding makes the save fail (App then offers 另存为). */
 export function isLegacyEncoding(encoding: string | undefined): boolean {
@@ -86,6 +101,7 @@ export function toOpenError(err: unknown): unknown {
 
 export function fileFromNative(info: NativeFileInfo): OpenedFile {
   noteEncoding(info.path, (info as NativeFileInfo & { encoding?: string }).encoding);
+  noteSuspected(info.path, (info as NativeFileInfo & { suspected?: string }).suspected);
   return {
     docId: nativeDocId(info.path),
     name: info.name,
@@ -183,34 +199,23 @@ export function createNativeFileService(bridge: MdrNative): NativeFileService {
     },
 
     async fromDrop(dt) {
-      const files = Array.from(dt.files ?? []);
-      if (files.length === 0) {
-        for (const item of Array.from(dt.items ?? [])) {
-          if (item.kind !== 'file') continue;
-          const f = item.getAsFile();
-          if (f) files.push(f);
+      const f = droppedMarkdown(dt);
+      if (!f) return null;
+      const path = bridge.pathForFile(f);
+      if (path) {
+        try {
+          const opened = fileFromNative(await bridge.readFile(path));
+          note(opened.path);
+          return opened;
+        } catch (err) {
+          // G31 / R3: the shell refused the file (binary, no permission, a FIFO, a folder, gone): that
+          // refusal is the answer — App names the file and the shell's reason and keeps the current
+          // document. Reading File.text() instead opened binary garbage, or an empty document for a FIFO.
+          if (isNativeFileError(err)) throw toOpenError(err);
+          // Anything else is a broken bridge, not a verdict on the file: the in-memory File still works.
         }
       }
-      for (const f of files) {
-        // Second line of defence behind App's synchronous isMarkdownDrop check.
-        if (!isMarkdownFile(f.name, f.type)) continue;
-        const path = bridge.pathForFile(f);
-        if (path) {
-          try {
-            const opened = fileFromNative(await bridge.readFile(path));
-            note(opened.path);
-            return opened;
-          } catch (err) {
-            // G31 / R3: the shell refused the file (binary, no permission, a FIFO, a folder, gone): that
-            // refusal is the answer — App names the file and the shell's reason and keeps the current
-            // document. Reading File.text() instead opened binary garbage, or an empty document for a FIFO.
-            if (isNativeFileError(err)) throw toOpenError(err);
-            // Anything else is a broken bridge, not a verdict on the file: the in-memory File still works.
-          }
-        }
-        return fromLooseFile(f);
-      }
-      return null;
+      return fromLooseFile(f);
     },
 
     async save(file, text) {

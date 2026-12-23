@@ -8,7 +8,7 @@ import { packHtml } from '../shared/protocol';
 import { fnv1a32, hashKey } from '../shared/hash';
 import { T } from '../shared/i18n';
 import { applyChanges, createDoc, docText, normaliseEmpty, type ChangeEffect, type Doc } from './doc';
-import { blockSource, buildBlocks, identify, indexOfBlockContaining, resegmentWindow, segmentAll, setextLevel, type Block } from './segmenter';
+import { blockSource, buildBlocks, identify, indexOfBlockContaining, resegmentWindow, segmentAll, maySetext, type Block } from './segmenter';
 import { addCounts, emptyStats, finaliseStats } from './stats';
 import { createOutlineState, updateOutline, type OutlineState } from './outline';
 import { createMarkdown, type Markdown, type References } from './md';
@@ -272,7 +272,7 @@ export function createRenderCore(post: Post, tuning: Partial<CoreTuning> = {}): 
 
   /** Recomputes the outline; bumps outlineVersion when its fingerprint changed. Returns the message to post after the structure. */
   function refreshOutline(): FromWorker | null {
-    if (!updateOutline(outline, blocks, doc.lines)) return null;
+    if (!updateOutline(outline, blocks, doc.lines, refs)) return null;
     outlineVersion++;
     return { type: 'outline', outlineVersion, items: outline.entries };
   }
@@ -281,7 +281,7 @@ export function createRenderCore(post: Post, tuning: Partial<CoreTuning> = {}): 
   function touchesOutline(r: ReturnType<typeof resegmentWindow>): boolean {
     for (const b of r.removed) if (b.outline !== null && b.outline.heads.length > 0) return true;
     for (const b of r.added) {
-      if (b.kind === BlockKind.Heading || (b.kind === BlockKind.Html && b.lineCount >= 2) || setextLevel(doc.lines, b) > 0) return true;
+      if (b.kind === BlockKind.Heading || (b.kind === BlockKind.Html && b.lineCount >= 2) || maySetext(doc.lines, b)) return true;
     }
     return false;
   }
@@ -385,7 +385,11 @@ export function createRenderCore(post: Post, tuning: Partial<CoreTuning> = {}): 
       delta = { index: 0, removed: 0, inserted: [], lineDelta: 0 }; // edit with no changes: version bump only
     }
     if (refTouched && rebuildRefs()) {
-      for (const b of blocks) if (b.hasBracket) { changed.add(b.id); b.warmed = false; }   // their cache key moved with refsHash
+      for (const b of blocks) {
+        if (!b.hasBracket) continue;
+        changed.add(b.id); b.warmed = false;   // (its cache key moved with refsHash)
+        if (b.outline?.heads.length) { b.outline = null; outlineTouched = true; }   // (a name with `[a][b]` in it)
+      }
     }
     for (const id of changed) dirty.add(id);
     // `changed` must be a subset of the inserted blocks (types.ts StructureDeltaMsg); a reference
@@ -480,7 +484,7 @@ export function createRenderCore(post: Post, tuning: Partial<CoreTuning> = {}): 
     const run = async (): Promise<void> => {
       if (opts.math && !mathReady() && !mathFailed() && text.indexOf('$') >= 0) await loadMath();
       if (opts.math && mathReady()) mdk().enableMath();
-      updateOutline(outline, blocks, doc.lines);
+      updateOutline(outline, blocks, doc.lines, refs);
       const ids = new Map<number, string>();
       for (const e of outline.entries) ids.set(e.line, e.slug);
       post({ type: 'exportHtml', requestId, html: mdk().renderDocument(text, refsView(), ids, mathOutput) });

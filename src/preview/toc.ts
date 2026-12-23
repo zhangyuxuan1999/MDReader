@@ -86,14 +86,20 @@ export const createToc: CreateToc = (parent, bus) => {
   function onClick(e: MouseEvent): void {
     const t = e.target as Element | null;
     if (!t) return;
-    if (t.closest('.mdr-toc__expand')) {
+    const toggle = t.closest<HTMLElement>('.mdr-toc__expand');
+    if (toggle) {
       setCollapsed(!collapsed, true);
+      if (e.detail > 0) toggle.blur();   // (as below)
       return;
     }
     const a = t.closest<HTMLAnchorElement>('a[data-line]');
     if (!a) return;
     e.preventDefault();
     bus.emit('nav:gotoLine', { line: Number(a.dataset.line), source: 'toc' });
+    // Where nothing took the focus meanwhile (预览), a click leaves it to nobody, as a link followed within a page does: the
+    // keys that scroll are for the document then, not for the outline. Return on an entry (detail 0) keeps its place in the
+    // list.
+    if (e.detail > 0) a.blur();
   }
   nav.addEventListener('click', onClick);
 

@@ -282,6 +282,7 @@ async function runRow(r: Row): Promise<string[]> {
     if (a.getText() !== want) bad.push(`replacement: editor=${JSON.stringify(a.getText())} want ${JSON.stringify(want)}`);
   }
   if (waits && r.kind !== 'desk-reload' && typeof r.moment === 'number' && r.outcome === 'fail' && (!asked || askedWhileSaving || !failureShownFirst)) bad.push(`fail: asked=${asked} whileSaving=${askedWhileSaving} reported=${failureShownFirst}`);
+  if (r.kind === 'desk-close' && r.ans === 'discard') await until(() => b.closes.length > 0, 2500); // a save that never settles: DISCARD_DRAFT_WAIT_MS
   if (r.kind === 'desk-close' && r.ans === 'discard' && b.closes.join() !== 'discard') bad.push('close: ' + b.closes.join());
   return bad;
 }
@@ -344,5 +345,77 @@ describe('R7 (desktop): OFFK-1 as the verifier saw it', () => {
     a.registry.run('file.save');
     await settle(30);
     expect(disk.get('/d/r1.md')).toBe('# R1\ntypedmore');
+  });
+});
+
+// 0.3.3: C7-1 (不保存 while an 另存为 is still writing used to leave a draft, offered at the next start) and the hint that says
+// why nothing happens while a replacement waits for a save.
+describe('0.3.3: a save in flight, 不保存 and the waiting hint (desktop)', () => {
+  const U = 'untitled';
+  const HINT = '正在等待上一次保存完成…';
+  const savingUntitled = async (): Promise<App> => {
+    const a = await start();
+    b.saveDialog = async () => '/d/new.md';
+    typeEnd(a, 'typed');
+    workerDraft(a, U);
+    b.gate = new Promise<Outcome>((res) => { release = res; });
+    a.registry.run('file.saveAs');
+    await settle(6);
+    expect(b.pending).toBe(1);
+    return a;
+  };
+  const dontSave = async (): Promise<void> => {
+    b.emitCommand(CLOSE_REQUESTED);
+    expect(await until(dialogUp, 300)).toBe(true);
+    answer('discard');
+    await settle(10);
+  };
+  it('C7-1: 不保存 during 另存为 answers the shell only once the save wrote and its draft is gone', async () => {
+    await savingUntitled();
+    await dontSave();
+    expect(b.closes).toEqual([]);
+    expect(hoisted.drafts.get(U)?.text).toBe('typed');
+    let left: boolean | null = null;
+    const orig = b.resolveClose;
+    b.resolveClose = (d) => { left = hoisted.drafts.has(U); orig(d); };
+    release('ok');
+    expect(await until(() => b.closes.length > 0, 500)).toBe(true);
+    expect(b.closes).toEqual(['discard']);
+    expect(left).toBe(false);
+  });
+  it('C7-1: a failed save keeps the draft; one that never settles closes after the bound', async () => {
+    await savingUntitled();
+    await dontSave();
+    release('fail');
+    expect(await until(() => b.closes.length > 0, 500)).toBe(true);
+    expect(hoisted.drafts.get(U)?.text).toBe('typed');
+    app!.dispose(); app = null; root.remove(); hoisted.drafts.clear();
+    await savingUntitled();
+    await dontSave();
+    expect(await until(() => b.closes.length > 0, 2500)).toBe(true);
+    expect(hoisted.drafts.get(U)?.text).toBe('typed');
+  });
+  it('C7-1: text typed after the save began and thrown away by 不保存 gets no draft under the new file', async () => {
+    const a = await savingUntitled();
+    typeEnd(a, ' later');
+    await dontSave();
+    hoisted.log.length = 0;
+    release('ok');
+    expect(await until(() => b.closes.length > 0, 500)).toBe(true);
+    await settle(20);
+    expect(hoisted.log).not.toContain('worker.draft:enable');
+    expect(hoisted.log).not.toContain('worker.draft:flush');
+  });
+  it('WAIT-HINT: shown after 400 ms of waiting, gone when the wait ends; a short wait shows none', async () => {
+    const a = await savingUntitled();
+    a.registry.run('file.new');
+    await sleep(150);
+    expect(toastTexts()).not.toContain(HINT);
+    expect(await until(() => toastTexts().includes(HINT), 800)).toBe(true);
+    release('ok');
+    expect(await until(() => a.getText() === '', 500)).toBe(true);
+    expect(toastTexts()).not.toContain(HINT);
+    await sleep(500);
+    expect(toastTexts()).not.toContain(HINT);
   });
 });

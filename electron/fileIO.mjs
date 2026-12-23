@@ -213,6 +213,85 @@ export function decodeBuffer(buf, overrides = DECODER_OVERRIDES) {
 
 const REFUSE = Symbol('refuse');
 
+/** Too few Han characters to judge by, or as many frequent ones as real Chinese has (garbage has rare ones). */
+function readsAsChinese(text) {
+  let han = 0;
+  let top = 0;
+  for (const ch of text.slice(0, SCORE_SAMPLE_CHARS)) {
+    if (ch < '\u4e00' || ch > '\u9fff') continue;
+    han++;
+    if (TOP_HAN.has(ch)) top++;
+  }
+  return han < MIN_EVIDENCE_CHARS || top > han * 0.15;
+}
+
+/**
+ * EUC-JP, which none of the overrides knows (its kana have GBK's bytes, so such a file opens as kana among rare Han
+ * characters, and mostly scores as Big5): clean, with as many kana as Japanese has and hardly a kanji of JIS level 2
+ * (lead byte D0 and up; in Chinese or Japanese text that is GBK, common characters lie there). In EUC-KR the bytes A4 A1
+ * to A4 D3 are the single letters of Hangul (a chat is full of them), so some of the kana must be others.
+ */
+function readsAsEucJp(buf) {
+  const text = decodeWith(buf, 'euc-jp');
+  if (text === null || CONTROL_RE.test(text)) return false;
+  let n = 0;
+  let kana = 0;
+  let notKorean = 0;
+  let kanji = 0;
+  let level2 = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i];
+    if (b < 0x80) continue;
+    n++;
+    i += b === 0x8f ? 2 : 1;
+    if (b === 0x8e || b === 0xa4 || b === 0xa5) {
+      kana++;
+      if (b !== 0xa4 || buf[i] > 0xd3) notKorean++;
+    } else if (b >= 0xb0) {
+      kanji++;
+      if (b >= 0xd0) level2++;
+    }
+  }
+  return n >= MIN_EVIDENCE_CHARS && kana >= n * MIN_KANA_SHARE_SJIS && notKorean >= kana * 0.1 && level2 <= kanji * 0.1;
+}
+
+/**
+ * A Korean chat in EUC-KR: a fifth or more of it single letters, nearly all the rest syllables (B0 A1 to C8 FE). Scored
+ * like other text it passes for Big5, whose simplest characters have the bytes of those letters.
+ */
+function readsAsKoreanChat(buf) {
+  let n = 0;
+  let letters = 0;
+  let syllables = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i];
+    if (b < 0x80) continue;
+    n++;
+    const c = buf[++i];
+    if (b === 0xa4 && c >= 0xa1 && c <= 0xd3) letters++;
+    else if (b >= 0xb0 && b <= 0xc8 && c >= 0xa1) syllables++;
+  }
+  return n >= MIN_EVIDENCE_CHARS && letters >= n * 0.2 && letters + syllables >= n * 0.9 && decodeWith(buf, 'euc-kr') !== null;
+}
+
+/**
+ * The encoding the bytes more likely are, when it is not the one `base` read them in; null when nothing says so. A hint
+ * for the reader only (readFileInfo's `suspected`, App's toast): the reading and the bytes a save writes stay as they
+ * are (S4 (f)). It uses the evidence of overrides 1 and 4 below, not 3 (lenient UTF-8 takes some clean GBK for UTF-8, H7).
+ */
+export function suspectedEncoding(buf, base) {
+  if (base.bom) return null;
+  let other = null;
+  if (base.encoding === 'utf-8') {
+    if (buf.indexOf(0) !== -1) other = sniffUtf16(buf, UTF16_SIDE_SHARE_STRICT_UTF8, UTF16_MIN_NUL_PAIRS_STRICT_UTF8);
+  } else if (CJK_LABELS.includes(base.encoding) && !readsAsChinese(base.text)) {
+    if (readsAsEucJp(buf)) return 'euc-jp';
+    if (base.encoding !== 'euc-kr' && readsAsKoreanChat(buf)) return 'euc-kr';
+    other = otherCjkReading(buf, base);
+  }
+  return other ? other.encoding : null;
+}
+
 /**
  * The overrides of 0.1.0's answer `base` (null = 0.1.0 refused the bytes), S4 (c). Returns the reading
  * that replaces it, REFUSE, or null (0.1.0's answer stands). The complete list:
@@ -663,11 +742,55 @@ export function encodeText(text, meta = {}) {
   const fallback = meta.table !== '0.1.0' && (encoding === 'big5' || encoding === 'shift_jis') ? legacyEncoderTable(encoding, false) : null;
   const out = [];
   for (const ch of withEol) {
-    const bytes = table.get(ch) || fallback?.get(ch);
+    const bytes = (ch === EURO ? meta.gb18030 : undefined) || table.get(ch) || fallback?.get(ch) || (meta.gb18030 ? gb18030Bytes(ch) : undefined);
     if (!bytes) throw ioError(unrepresentableMessage(encoding, ch));
     for (const b of bytes) out.push(b);
   }
   return Buffer.from(out);
+}
+
+/** BMP char → GB18030 four-byte pointer, the inverse of this runtime's own decoder (built on first use). */
+let gb18030Pointers = null;
+const fourBytes = (p) => [0x81 + Math.floor(p / 12600), 0x30 + (Math.floor(p / 1260) % 10), 0x81 + (Math.floor(p / 10) % 126), 0x30 + (p % 10)];
+
+function gb18030Bytes(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp >= 0x10000) return fourBytes(189000 + cp - 0x10000);
+  if (!gb18030Pointers) {
+    const BMP = 39420; // pointers 0-39419 (81 30 81 30 to 84 31 A4 39) are the BMP's
+    const bytes = new Uint8Array(BMP * 5);
+    for (let p = 0; p < BMP; p++) bytes.set([...fourBytes(p), 0x0a], p * 5);
+    gb18030Pointers = new Map();
+    new TextDecoder('gbk').decode(bytes).split('\n').forEach((s, p) => {
+      if (s.length === 1 && s !== '\uFFFD' && !gb18030Pointers.has(s)) gb18030Pointers.set(s, p);
+    });
+  }
+  const p = gb18030Pointers.get(ch);
+  return p === undefined ? undefined : fourBytes(p);
+}
+
+const EURO = '\u20ac';
+
+/**
+ * Is this "gbk" file GB18030, as far as a save can give its bytes back? It is when it holds four-byte characters, or the
+ * euro sign as A2 E3: GBK has neither (its euro, the "gbk" encoder's, is the byte 80, which strict GB18030 decoders
+ * reject). Returns how the file writes the euro sign (`meta.gb18030`; A2 E3 when it holds none), else null. Only such a
+ * file is given four-byte characters: a plain GBK file stays plain GBK (a character outside it is still refused).
+ */
+export function gb18030Euro(text, encoding, buf) {
+  if (encoding !== 'gbk' || encodesBack(text, 'gbk', buf)) return null;
+  const codes = encoderCodes('gbk', true);
+  const givesBack = (euro) => {
+    let k = 0;
+    for (const ch of text) {
+      const v = ch.length === 1 ? codes[ch.charCodeAt(0)] : -1;
+      const b = ch === EURO ? euro : v > 0xffff ? [v & 0xff] : v >= 0 ? [v >> 8, v & 0xff] : gb18030Bytes(ch);
+      if (!b) return false;
+      for (const x of b) if (buf[k++] !== x) return false;
+    }
+    return k === buf.length;
+  };
+  return [[0xa2, 0xe3], [0x80]].find(givesBack) ?? null;
 }
 
 // ---------------------------------------------------------------- per-file memory
@@ -740,8 +863,15 @@ export async function readFileInfo(p, store) {
   const { text, encoding, bom, replaced } = decodeBuffer(buf);
   const eol = eolOf(text);
   const table = replaced ? undefined : saveTableOf(text, encoding, buf);
-  store?.set(real, { encoding, bom, eol, ...(table ? { table } : {}), mtimeMs: st.mtimeMs, size: st.size });
+  const gb18030 = gb18030Euro(text, encoding, buf);
+  store?.set(real, { encoding, bom, eol, ...(table ? { table } : {}), ...(gb18030 ? { gb18030 } : {}), mtimeMs: st.mtimeMs, size: st.size });
   const info = { path: p, name: path.basename(p), text, lastModified: st.mtimeMs, encoding };
+  // Non-contractual extra: the encoding this file more likely is (the renderer says so; nothing else changes).
+  let suspected = null;
+  try {
+    if (!replaced) suspected = suspectedEncoding(buf, { text, encoding, bom });
+  } catch { /* only a hint: it never keeps a file from opening */ }
+  if (suspected) info.suspected = suspected;
   // Non-contractual extra (like `encoding`): invalid UTF-8 sequences shown as U+FFFD. Main warns.
   if (replaced) info.replacedBytes = replaced;
   return info;

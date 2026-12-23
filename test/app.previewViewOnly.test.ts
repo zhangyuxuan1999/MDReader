@@ -407,6 +407,34 @@ describe('预览, 预览可编辑 off: no editor command acts, from any path', (
     expect(a.getText()).toBe(TXT);
   });
 
+  // CONTRACT §12.14 (m): up to 0.3.2 空格, PageDown, the arrows and End did nothing here until the reader had pressed in the text.
+  it('the keys that scroll, with nothing focused, are the preview\'s; not under 设置, the palette or a question, and not in 编辑 / 分栏', async () => {
+    const a = await start('preview', false);
+    const pane = hoisted.preview!.el;
+    const given = (): boolean => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true, cancelable: true }));
+      const got = document.activeElement === pane;
+      document.dispatchEvent(new KeyboardEvent('keyup', { key: 'PageDown', bubbles: true }));
+      return got;
+    };
+    expect(given()).toBe(true);
+    for (const id of ['view.settings', 'view.palette'] as const) {
+      a.registry.run(id);
+      expect(given(), id).toBe(false);
+      escape(id === 'view.settings' ? panel()! : paletteInput());
+      expect(given(), `${id} closed`).toBe(true);
+    }
+    const question = root.querySelector('.mdr-overlay')!.appendChild(document.createElement('div'));
+    question.className = 'mdr-dialog';
+    expect(given(), 'a question').toBe(false);
+    question.remove();
+    for (const mode of ['edit', 'split'] as const) { a.registry.run(`view.mode.${mode}`); expect(given(), mode).toBe(false); }
+    a.registry.run('view.mode.preview');
+    expect(given(), 'back in 预览').toBe(true);
+    expect(a.getText()).toBe(TXT);
+  });
+
   it('undo / redo stay: ⌘Z / ⇧⌘Z as before, and 编辑 → 撤销 / 重做 now do the same in place — no switch to 分栏, the editor not focused', async () => {
     const a = await start('split', false);
     a.editor.view.dispatch({ changes: { from: 0, insert: 'X' }, userEvent: 'input.type' });
@@ -698,7 +726,7 @@ describe('预览 with 预览可编辑 on: a session keeps its own formatting; no
     // The list is as it was, down to its elements: made again, the one under a resting pointer would become the chosen one.
     expect(chosen()).toEqual(before);
     expect(paletteItems().every((li, i) => li === list[i])).toBe(true);
-    // A switch to 分栏 (the native menu's, which leaves the palette open) does change the list: 加粗 … are live and in
+    // A switch to 分栏 behind the palette does change the list: 加粗 … are live and in
     // their place again. The entry chosen stays the chosen one.
     a.registry.run('view.mode.split');
     expect(paletteItems().some((li) => li.classList.contains('is-disabled'))).toBe(false);

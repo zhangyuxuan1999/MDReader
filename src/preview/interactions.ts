@@ -4,7 +4,7 @@
 // it into the editor over the bus.
 import { T } from '../shared/i18n';
 import type { EventBus, Line, OutlineEntry } from '../shared/types';
-import { slugify } from '../shared/slug';
+import { nearestSlug, slugify } from '../shared/slug';
 
 export interface InteractionDeps {
   bus: EventBus;
@@ -32,6 +32,8 @@ export interface InteractionDeps {
    *  taskLineIn with its line deps as the triple. */
   taskLine?(input: HTMLInputElement): TaskAnswer;
   outline(): OutlineEntry[];
+  /** The line of the element that the document's own HTML names so (htmlAnchor below). Optional: only headings then. */
+  anchorLine?(name: string): Line | undefined;
   /** Is this element inside the block being edited in the preview (CONTRACT §11)? There a plain click on a
    *  link places the caret (⌘/Ctrl-click opens it) and checkboxes are handled by the session. */
   isEditing?(target: Element): boolean;
@@ -67,16 +69,46 @@ function linkOf(target: Element, root: Element): { link: Element; href: string }
 }
 
 
-/** Resolves a `#fragment` to a line via the outline: exact slug, normalised slug, then prefix match. */
-export function resolveAnchor(items: OutlineEntry[], fragment: string): Line | undefined {
+/** Resolves a `#fragment` to a line: the heading with exactly this slug; an element of the document's own HTML (`<a
+ *  name="…">`, `inHtml`); the top for `#` and `#top`, as in any browser; the heading that it means otherwise (nearestSlug). */
+export function resolveAnchor(items: OutlineEntry[], fragment: string, inHtml?: (name: string) => Line | undefined): Line | undefined {
   let raw = fragment;
   try { raw = decodeURIComponent(fragment); } catch { /* keep as-is */ }
-  const exact = items.find((e) => e.slug === raw);
+  const exact = raw ? items.find((e) => e.slug === raw) : undefined;
   if (exact) return exact.line;
-  const norm = slugify(raw);
-  if (!norm) return undefined;
-  const hit = items.find((e) => e.slug === norm) ?? items.find((e) => e.slug.startsWith(norm + '-'));
-  return hit?.line;
+  const own = raw ? inHtml?.(raw) : undefined;
+  if (own !== undefined) return own;
+  if (/^(?:top)?$/i.test(raw)) return 1;
+  return items[nearestSlug(items.map((e) => e.slug))(slugify(raw))]?.line;
+}
+
+/** Where a tag is only written: a fence (in a list or a quote, too), a comment, a code span. */
+const WRITTEN = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`\n]*$)|~{3,})[^]*?(?:\n[ \t>]*\1[`~]*[ \t]*$|(?![^]))|<!--[^]*?(?:-->|(?![^]))|(?<![`\\])(`+)(?!`)(?:(?!\n[ \t>]*\n)[^])*?(?<!`)\2(?!`)/gm;
+
+/** The line of the first tag in `text` whose id or name is `name`, but for those that are only written. `block`: the first
+ *  line of the block with this line, or undefined when that is a block of code. */
+export function htmlAnchor(text: string, name: string, block: (line: Line) => Line | undefined): Line | undefined {
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let line = 1, seen = 0;   // the line on which the character `seen` is
+  let start = 0;            // of the block that `written` is in
+  let written: RegExpExecArray | null = null;
+  for (const m of text.matchAll(new RegExp(`(?<!\\\\)<[a-z][^<>]*?\\s(?:id|name)\\s*=\\s*(?:"${n}"|'${n}'|${n}(?=[\\s/>]))`, 'gi'))) {
+    const end = m.index + m[0].length;
+    for (let i = text.indexOf('\n', seen); i >= 0 && i < end; i = text.indexOf('\n', i + 1)) line++;
+    seen = end;
+    const first = block(line);
+    if (first === undefined) continue;
+    if (first !== start) {
+      start = first;
+      let from = end;
+      for (let l = line; l >= first; l--) from = text.lastIndexOf('\n', from - 1);
+      WRITTEN.lastIndex = from + 1;
+      written = WRITTEN.exec(text);
+    }
+    while (written && written.index + written[0].length <= m.index) written = WRITTEN.exec(text);
+    if (!written || written.index > m.index) return line;
+  }
+  return undefined;
 }
 
 /** A task-item line of the source: blockquote markers and indentation, a list marker, then [ ], [x] or [X] (the shape
@@ -257,9 +289,23 @@ export function attachInteractions(el: HTMLElement, deps: InteractionDeps): () =
   const onPress = (e: Event): void => { pressOn = e.target; keyOn = null; };
   const onKey = (e: Event): void => { keyOn = e.target; };
   const onFocusOut = (e: Event): void => { if (e.target === focusGiven) focusGiven = null; };
+  /** N10: has the document's own style put this box out of sight (opacity 0, or left of or above everything the pane can
+   *  scroll to)? Asked for a key only: a press cannot go down on such a box. (Other ways to hide one are not looked for:
+   *  a parent that is collapsed or clips it, a scale, a filter, a clip-path, an element on top.) */
+  const outOfSight = (input: HTMLInputElement): boolean => {
+    let shown = 1;
+    for (let p: Element | null = input; p && p !== el; p = p.parentElement) {
+      const o = parseFloat(getComputedStyle(p).opacity);
+      if (Number.isFinite(o)) shown *= o;
+    }
+    if (shown < 0.1) return true;
+    const box = input.getBoundingClientRect();
+    const pane = el.getBoundingClientRect();
+    return box.right + el.scrollLeft < pane.left || box.bottom + el.scrollTop < pane.top;
+  };
   const hitsBox = (input: HTMLInputElement, e: MouseEvent): 'direct' | 'replay' | null => {
     if (!e.isTrusted && granted && (granted.input === input || !granted.input.isConnected) && performance.now() <= granted.until) { granted = null; return 'replay'; }
-    if (e.detail === 0 && keyOn === input && focusGiven !== input) return 'direct';
+    if (e.detail === 0 && keyOn === input && focusGiven !== input) return outOfSight(input) ? null : 'direct';
     return pressOn === input ? 'direct' : null;
   };
   const onCheckClick = (e: MouseEvent): void => {
@@ -334,7 +380,7 @@ export function attachInteractions(el: HTMLElement, deps: InteractionDeps): () =
    *  says it is unsupported; any other scheme does nothing. */
   const follow = (href: string): void => {
     if (href.startsWith('#')) {
-      const line = resolveAnchor(deps.outline(), href.slice(1));
+      const line = resolveAnchor(deps.outline(), href.slice(1), deps.anchorLine);
       if (line !== undefined) deps.bus.emit('nav:gotoLine', { line, source: 'link' });
       return;
     }

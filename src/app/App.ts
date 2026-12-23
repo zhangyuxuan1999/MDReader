@@ -40,6 +40,7 @@ import { createScrollSync } from '../preview/scrollSync';
 // CONTRACT §12.3: the preview's relayout request lives in its own module. App must never need a new export of
 // createPreview.ts or scrollSync.ts: the full-App test files factory-mock both (a missing export throws).
 import { requestPreviewRelayout } from '../preview/relayout';
+import { COPY_NOTE_EVENT, type CopyNote } from '../preview/wholeCopy';
 // `disposeToc` is the preview module's teardown hook for the frozen TocApi (side-table pattern, like
 // disposeToolbar / disposeTheme).
 import { createToc, disposeToc } from '../preview/toc';
@@ -51,23 +52,26 @@ import { createTypography, FONT_SIZE, type TypographyApi, type TypographyState }
 import { installTooltips } from './tooltip';
 import { createSettingsPanel } from './settingsPanel';
 import { createStatusBar, disposeStatusBar, setStatusPreviewEditing } from './statusbar';
+import { installScrollKeys } from './scrollKeys';
 import { installShortcuts } from './shortcuts';
 import { createWorkerClient } from './workerClient';
 import { createToasts } from './toast';
 import { wireFocusLine } from './focusLine';
+import { createChangeShower, type Change, type SourcePlace } from './showChange';
 import { createPreviewEdit, createSourceAccess, parsePreviewEditPref, PREVIEW_EDIT_T, previewWriteGate, SESSION_FORMAT_COMMANDS, shortcutKeyEvent } from './previewEdit';
 import { loadInlineEdit } from '../preview/inlineEditLoader';
 import { confirmDialog, createDocumentGuard, createQuestionGate } from './dialogs';
 import { createNativeOpener, installNative, installUnloadGuard, OPEN_FAIL_T, openFailureToast, type NativeWiring } from './native';
 import { createPerfOverlay, type PerfOverlayApi } from './perfOverlay';
 import { getNative } from '../shared/native';
-import { createFileService, isMarkdownDrop, UNTITLED_ID } from '../files/fileService';
+import { createFileService, droppedMarkdown, isMarkdownDrop, lostBytes, UNTITLED_ID } from '../files/fileService';
 import {
   encodingOf,
   isLegacyEncoding,
   isNativeFileService,
   openPath as readNativePath,
   saveProblem,
+  suspectedEncodingOf,
 } from '../files/nativeBackend';
 import { createDraftStore, putDraft } from '../files/drafts';
 import { createRecentStore } from '../files/recent';
@@ -113,6 +117,13 @@ const UNSUPPORTED_FILE = '仅支持打开 Markdown 文本文件（.md / .markdow
 /** Desktop-only zh-CN strings (src/shared/i18n.ts is frozen). */
 const LEGACY_ENCODING_TOAST = (label: string): string =>
   `该文件是 ${label.toUpperCase()} 编码，已按原编码读取，保存时也写回 ${label.toUpperCase()}`;
+/** The bytes look like another encoding than the one the shell read them in (S4 (f): the reading itself stays). */
+const SUSPECT_ENCODING_TOAST = (read: string, other: string): string =>
+  `该文件可能是 ${other.toUpperCase()} 编码，现在按 ${read.toUpperCase()} 读取，文字可能是乱码；请先用其他程序转成 UTF-8 再编辑`;
+/** Web only: it reads and writes UTF-8 (the desktop version keeps a file's own encoding). */
+const NOT_UTF8_TOAST = '该文件不是有效的 UTF-8，读不出的字显示为 �；保存会丢失这些字，请先用其他程序转成 UTF-8';
+/** Two sentences to read, not one. */
+const ENCODING_WARNING_MS = 10_000;
 const CONFLICT_TOAST = '文件已被其他程序修改';
 const OVERWRITE_LABEL = '覆盖保存';
 const RELOAD_LABEL = '重新载入';
@@ -129,6 +140,15 @@ const LAUNCH_SETTLE_MS = 400;
  *  打开… and a recent entry need the user's gesture after the wait (the file panel, the permission request), and a
  *  browser keeps a gesture for 5 s: they wait at most `gestureMs`, then ask as before. Tests shorten both. */
 export const SAVE_WAIT = { ms: 10_000, gestureMs: 4_000 };
+/** Said while a replacement waits for a save, once the wait is longer than SAVE_WAIT_HINT_MS. */
+const SAVE_WAIT_HINT = '正在等待上一次保存完成…';
+const SAVE_WAIT_HINT_MS = 400;
+/** What a copy of blocks the preview had not mounted says (wholeCopy.ts, CONTRACT §12.14); the first only once it has
+ *  taken longer than COPY_WAIT_HINT_MS. */
+const COPY_WAIT_HINT = '正在准备拷贝选中的内容…';
+const COPY_WAIT_HINT_MS = 400;
+const COPY_AGAIN = '已拷贝 Markdown 源文；要带格式，请再拷贝一次';
+const COPY_SOURCE = '已拷贝选中段落的 Markdown 源文（没有带格式）';
 /** Below this width layout.css gives the TOC no column and floats an open one over the editor pane
  *  instead (see the media query there and `createTocVisibility` below). */
 const NARROW_QUERY = '(max-width: 900px)';
@@ -338,7 +358,7 @@ export function buildExportDocument(o: { title: string; html: string; css: strin
  *  exported as the preview shows such a block — the render-error box, the notice and the node's HTML as TEXT. Nothing
  *  reaches the output that did not pass the sanitizer or escapeHtml. */
 function exportBody(html: string): string {
-  try { return sanitizeHtmlString(html); } catch { /* one block cannot be sanitized: piece by piece */ }
+  try { return sanitizeHtmlString(html, true); } catch { /* one block cannot be sanitized: piece by piece */ }
   const t = document.createElement('template');
   t.innerHTML = html;
   let out = '';
@@ -406,16 +426,21 @@ function createFileMenu(
   toolbar.appendChild(host);
 
   let list: HTMLUListElement | null = null;
+  /** The last press was the mouse's: the focus it gives the name goes when the list does. (In 预览 the keys that scroll
+   *  would do nothing there, and 空格 would open the list again.) */
+  let pressed = false;
   const close = (): void => {
     list?.remove();
     list = null;
     host.setAttribute('aria-expanded', 'false');
+    if (pressed) host.blur();
+    pressed = false;   // (Escape on the name, reached with Tab since, with no list open)
   };
   const item = (label: string, cls: string, run?: () => void): HTMLLIElement => {
     const li = doc.createElement('li');
     li.className = cls;
     li.textContent = label;
-    if (run) li.addEventListener('click', () => { close(); run(); });
+    if (run) li.addEventListener('click', () => { pressed = true; close(); run(); });
     return li;
   };
   const open = async (): Promise<void> => {
@@ -435,10 +460,11 @@ function createFileMenu(
   };
   host.addEventListener('click', (e) => {
     if ((e.target as Element).closest('.mdr-recent')) return;
+    pressed = e.detail > 0;
     void open();
   });
   host.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void open(); }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pressed = false; void open(); }
     if (e.key === 'Escape') close();
   });
   const onDocDown = (e: MouseEvent): void => {
@@ -534,6 +560,16 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const palette: PaletteApi = createPalette(els.overlay, registry);
   const toasts = createToasts(els.overlay);
   const toast = (spec: ToastSpec): void => { toasts.show(spec); };
+  let copyHint = 0;
+  let hideCopyHint: (() => void) | null = null;
+  els.preview.addEventListener(COPY_NOTE_EVENT, (e) => {
+    const note = (e as CustomEvent<CopyNote>).detail;
+    window.clearTimeout(copyHint);
+    hideCopyHint?.();
+    hideCopyHint = null;
+    if (note === 'wait') copyHint = window.setTimeout(() => { hideCopyHint = toasts.show({ text: COPY_WAIT_HINT, timeoutMs: 0 }); }, COPY_WAIT_HINT_MS);
+    else if (note !== 'over') toast({ text: note === 'again' ? COPY_AGAIN : COPY_SOURCE });
+  });
   /** G34: a failed open, one toast per file (`key`: its path, else 'name:' + its name); a successful open of
    *  that file removes it (openFile). */
   const openFailed = (key: string, spec: ToastSpec): void => toasts.failure(key, spec);
@@ -761,14 +797,50 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     progress.reset(pending >= PROGRESS_MIN_BLOCKS);
   };
 
+  /** 预览 (CONTRACT §12.11): what an undo or redo from outside the editor changed, to be shown once the preview has the
+   *  structure of that version (before that, the preview's lines are the old document's). */
+  let stepToShow: { version: number; changes: Change[] } | null = null;
+  const changeShower = createChangeShower(preview, (first, last) => {
+    const doc = editor.view.state.doc;
+    return first > doc.lines ? '' : doc.sliceString(doc.line(first).from, doc.line(Math.min(last, doc.lines)).to);
+  });
+  /** Scrolls the preview to that change when no part of it is on screen. The focus stays where it is. */
+  const showStep = (version: number): void => {
+    const s = stepToShow;
+    if (!s || version < s.version) return;
+    stepToShow = null;
+    // (not when the text was changed again, or another document loaded, since)
+    changeShower.show(s.changes, () => editor.version === s.version && layout.getMode() === 'preview');
+  };
+  /** The place the preview begins at in the document opened last (openFile), until it has that document's structure:
+   *  before that it still shows the one before. `moved`: the reader has gone on in the editor since, which has the new text
+   *  at once (the structure of a file of several MB takes a second). */
+  let opened: { version: number; pos: Place; moved: boolean } | null = null;
+  /** The version of the document opened last, and of the structure the preview has. */
+  let loadedVersion = 0;
+  let shownVersion = 0;
+  const showOpened = (version: number): void => {
+    const o = opened;
+    if (!o || version < o.version) return;
+    opened = null;
+    const mode = layout.getMode();
+    if (mode === 'split' && (o.moved || editor.version !== o.version)) sync.syncNow('editor');
+    else if (mode !== 'edit') preview.scrollToLine(o.pos.line, o.pos.fraction);
+    if (!typoBurst && !syncResume) sync.setEnabled(syncOn());   // (a size change in progress turns it on at its end)
+  };
+
   worker = createWorkerClient({
     onStructure(m) {
       preview.applyStructure(m);
+      shownVersion = m.version;
+      showOpened(m.version);
+      showStep(m.version);
       // The counters restart with every structure: block ids may have been reset.
       afterStructure(m.stats, m.changed.length || m.blocks.length / BLOCK_STRIDE);
     },
     onStructureDelta(m) {
       preview.applyStructureDelta(m);
+      showStep(m.version);
       afterStructure(m.stats, m.changed.length || m.inserted.length / BLOCK_STRIDE);
     },
     onOutline(items) {
@@ -898,27 +970,45 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   type Pane = 'editor' | 'preview';
   type Place = { line: number; fraction: number };
   const panes = { editor, preview } as const;
+  const shownPanes = (mode: Mode): Pane[] => (mode === 'preview' ? ['preview'] : mode === 'edit' ? ['editor'] : ['editor', 'preview']);
   /** The settle chain in flight: restorePosition's passes, then — 分栏 after a size change — the wait before scroll sync
    *  comes back. One at a time; a new chain, a size change starting (before()), a navigation, the reader's input during
-   *  a size change's chain (sizeChain) and dispose cancel it. */
+   *  a chain that gives way to it (yields) and dispose cancel it. */
   let modeSettleRaf = 0;
-  /** While a mode switch's passes run: the place it puts on top and the panes it puts it on (the follower; in 分栏 the
-   *  other pane too, which scroll sync lines up with it). A size change starting meanwhile takes this place instead of
-   *  reading those panes: a pane just shown has not measured yet and its height map does not hold the place being read
-   *  (预览 → 编辑, then ⌘= before the next frame, read 9220 as 5750 on medium.md). Cleared after the last pass. */
+  /** While the passes of a mode switch or a load run: the place it puts on top and the panes it puts it on (a switch: the
+   *  follower; in 分栏 the other pane too, which scroll sync lines up with it). What starts meanwhile takes this place
+   *  instead of reading those panes: a pane just shown, or given another document, has not measured yet and its height
+   *  map does not hold the place being read (预览 → 编辑, then ⌘= before the next frame, read 9220 as 5750 on
+   *  medium.md). Cleared after the last pass. */
   let settleTarget: { panes: readonly Pane[]; pos: Place } | null = null;
   /** 分栏 after a size change: scroll sync is off until the chain is over (resumeSyncWhenQuiet). */
   let syncResume = false;
-  /** The chain in flight puts a size change's capture back (the burst frame's restorePosition), in any mode: the reader's
-   *  own scroll, press or key ends it (onPaneInput / onKeyInput) — what the reader does right after a size change wins
-   *  over the restore. A mode switch's chain is not this: input does not end its passes. */
-  let sizeChain = false;
+  /** The chain in flight gives way to the reader, in any mode: it puts a size change's capture back (the burst frame's
+   *  restorePosition) or the editor at the start of another document, and the reader's own scroll, press or key ends it
+   *  (onPaneInput / onKeyInput) — what the reader does right after either wins over the restore. A mode switch's chain,
+   *  and that of a document read again, is not this: input does not end its passes. */
+  let yields = false;
   const cancelSettle = (): void => {
     if (modeSettleRaf) cancelAnimationFrame(modeSettleRaf);
     modeSettleRaf = 0;
     settleTarget = null;
     syncResume = false;
-    sizeChain = false;
+    yields = false;
+  };
+  /** Scroll sync works in 分栏, but not while the preview still shows the document before (opened): a late scroll event
+   *  of it took the editor to the old place (⌘= and at once another file). */
+  const syncOn = (): boolean => layout.getMode() === 'split' && !opened;
+  /** Where the reader is in the document that is open. */
+  const placeIn = (pane: Pane): Place => {
+    if (opened && pane === 'preview') return opened.pos;
+    const t = modeSettleRaf ? settleTarget : null;
+    return t?.panes.includes(pane) ? t.pos : panes[pane].topVisible();
+  };
+  /** Ends the chain in flight, whichever it is, for whatever positions the panes now; scroll sync is back at once. */
+  const endSettle = (): void => {
+    const resume = syncResume;
+    cancelSettle();
+    if (resume) sync.setEnabled(syncOn());
   };
   /** Scroll sync back on once neither pane has moved for SYNC_QUIET_FRAMES frames (at the latest after
    *  SYNC_RESUME_FRAMES). A pane's scroll event — the restore's own last write, CodeMirror's re-measure — reaches the
@@ -939,19 +1029,19 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
         return;
       }
       syncResume = false;
-      sizeChain = false;
-      sync.setEnabled(layout.getMode() === 'split');
+      yields = false;
+      sync.setEnabled(syncOn());
     };
     modeSettleRaf = requestAnimationFrame(wait);
   };
   /** Puts each pane of `targets` on its captured line and re-checks on the next frames: a pane that has just become
    *  visible measures afterwards (CodeMirror line heights, preview block mounts), which can shift its top line away
    *  from where scrollToLine put it. `follow` (a mode switch into split mode): the other pane follows through the sync.
-   *  `modeSwitch`: settleTarget holds the place until the last pass. `resumeSync`: scroll sync comes back after it.
-   *  `size`: a size change's restore — the reader's input ends it (sizeChain). */
+   *  `settle`: settleTarget holds the place until the last pass. `resumeSync`: scroll sync comes back after it.
+   *  `yields`: the reader's input ends it (a size change's restore, the start of another document). */
   const restorePosition = (
     targets: ReadonlyArray<{ pane: Pane; pos: Place }>,
-    o: { follow?: boolean; modeSwitch?: boolean; resumeSync?: boolean; size?: boolean } = {},
+    o: { follow?: boolean; settle?: boolean; resumeSync?: boolean; yields?: boolean } = {},
   ): void => {
     const apply = (t: { pane: Pane; pos: Place }): void => {
       panes[t.pane].scrollToLine(t.pos.line, t.pos.fraction);
@@ -959,11 +1049,11 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     };
     cancelSettle();
     for (const t of targets) apply(t);
-    if (o.modeSwitch && targets.length) {
+    if (o.settle && targets.length) {
       settleTarget = { panes: o.follow ? ['editor', 'preview'] : targets.map((t) => t.pane), pos: targets[0].pos };
     }
     syncResume = !!o.resumeSync;
-    sizeChain = !!o.size;
+    yields = !!o.yields;
     let passes = 0;
     const check = (): void => {
       modeSettleRaf = 0;
@@ -977,32 +1067,34 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       }
       settleTarget = null;
       if (syncResume) resumeSyncWhenQuiet();
-      else sizeChain = false;
+      else yields = false;
     };
     modeSettleRaf = requestAnimationFrame(check);
   };
-  /** The reader's own input during a size change's chain, in any mode: the chain ends (no pass pulls a pane back) and,
-   *  in 分栏, scroll sync is back at once. A mode switch's chain goes on (input does not end its passes). */
+  /** The reader's own input during a chain that gives way to it, in any mode: the chain ends (no pass pulls a pane back)
+   *  and, in 分栏, scroll sync is back at once. A mode switch's chain goes on (input does not end its passes). */
   const onPaneInput = (): void => {
-    if (!sizeChain) return;
-    const resume = syncResume;
-    cancelSettle();
-    if (resume) sync.setEnabled(layout.getMode() === 'split');
+    if (yields) endSettle();
+  };
+  const onEditorInput = (): void => {
+    if (opened) opened.moved = true;
+    onPaneInput();
   };
   const onKeyInput = (e: KeyboardEvent): void => {
-    if (sizeChain && !MODIFIER_KEYS.has(e.key)) onPaneInput();
+    if (MODIFIER_KEYS.has(e.key)) return;
+    if (editorFocused()) onEditorInput(); else onPaneInput();
   };
   for (const ev of PANE_INPUT_EVENTS) {
-    editor.view.scrollDOM.addEventListener(ev, onPaneInput, { passive: true, capture: true });
+    editor.view.scrollDOM.addEventListener(ev, onEditorInput, { passive: true, capture: true });
     preview.el.addEventListener(ev, onPaneInput, { passive: true, capture: true });
   }
   document.addEventListener('keydown', onKeyInput, true);
+  unsub.push(installScrollKeys(preview.el, () => layout.getMode() === 'preview' && !overlayUp()));
   // A navigation (TOC, a link, the preview) positions both panes itself, as scroll sync's own follow chain is dropped
   // for it: no pass may pull a pane back, and sync is back at once (its navigation suppression covers the settling).
-  unsub.push(bus.on('nav:gotoLine', () => {
-    const resume = syncResume;
-    cancelSettle();
-    if (resume) sync.setEnabled(layout.getMode() === 'split');
+  unsub.push(bus.on('nav:gotoLine', (e) => {
+    endSettle();
+    if (opened) { opened.pos = { line: e.line, fraction: e.fraction ?? 0 }; opened.moved = false; }
   }));
 
   // CONTRACT §12.3, the one choke point of the reading typography: A− / A+, ⌘= / ⌘-, 设置 and another window's 设置 (a
@@ -1015,7 +1107,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   // keeps what is on screen in both panes; re-syncing them moved the preview by however far the panes disagreed). What
   // the reader does right after the change wins over the restore (fix2 round): a caret move in the focused editor before
   // the burst frame that took the caret off the screen being restored keeps the editor where CodeMirror scrolled it, and
-  // input during the chain ends it (sizeChain).
+  // input during the chain ends it (yields).
   let typoFrame = 0;
   /** The burst being captured: its mode, each pane's place, and the editor's main selection head at the capture. */
   let typoBurst: { mode: Mode; at: Array<{ pane: Pane; pos: Place }>; head: number } | null = null;
@@ -1042,15 +1134,15 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       if (typoFrame) return;
       const mode = layout.getMode();
       // A hidden pane is left to the next mode switch.
-      const shown: Pane[] = mode === 'preview' ? ['preview'] : mode === 'edit' ? ['editor'] : ['editor', 'preview'];
-      const switching = settleTarget && modeSettleRaf ? settleTarget : null;
       typoBurst = {
         mode,
-        at: shown.map((pane) => ({ pane, pos: switching?.panes.includes(pane) ? switching.pos : panes[pane].topVisible() })),
+        at: shownPanes(mode).map((pane) => ({ pane, pos: placeIn(pane) })),
         head: editor.view.state.selection.main.head,
       };
-      // The burst frame restores the panes: an older chain must not pull one back meanwhile, nor resume scroll sync.
+      // The burst frame restores the panes: an older chain must not pull one back meanwhile, nor resume scroll sync, nor a
+      // change that is kept in its place.
       cancelSettle();
+      changeShower.stop();
       (editor as DisposableEditorApi).beforeTypography();
       requestPreviewRelayout(preview);
       // Neither pane may follow the other's intermediate measures (nor, below, the restore of the other).
@@ -1077,13 +1169,13 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
         const edCap = b && restore && m !== 'preview' ? b.at.find((t) => t.pane === 'editor') : undefined;
         if (b && edCap && editorFocused() && editor.view.state.selection.main.head !== b.head && !headOnScreenAt(edCap.pos)) {
           cancelSettle();   // a mode switch's chain started in between (分栏 → 编辑 → 分栏) would drag the panes back
-          sync.setEnabled(m === 'split');
+          sync.setEnabled(syncOn());
           if (m === 'split') sync.syncNow('editor');
           return;
         }
         // In 分栏 sync stays off until both panes have settled on their own lines.
-        sync.setEnabled(m === 'split' && !restore);
-        if (b && restore) restorePosition(b.at, { resumeSync: m === 'split', size: true });
+        sync.setEnabled(syncOn() && !restore);
+        if (b && restore) restorePosition(b.at, { resumeSync: m === 'split', yields: true });
       });
     },
   });
@@ -1094,18 +1186,21 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     if (!initial) previewEdit.commit();
     // Capture the reading position BEFORE any pane is hidden: a display:none scroller reads scrollTop 0.
     const plan = initial ? null : planModeSwitch(prev, m);
-    const pos = plan ? panes[plan.master].topVisible() : null;
+    const pos = plan ? placeIn(plan.master) : null;
+    // The preview shows the document before still: what it is given now is for the new structure.
+    if (pos && m !== 'edit' && shownVersion < loadedVersion) opened = { version: loadedVersion, pos, moved: m === 'split' };
     layout.setMode(m);
     editor.setVisible(m !== 'preview');
     preview.setVisible(m !== 'edit');
-    sync.setEnabled(m === 'split');
+    sync.setEnabled(syncOn());
     // Focus before positioning: the focusin elects the editor as scroll master; positioning below
-    // re-elects the follower explicitly through syncNow.
-    if (!initial && m !== 'preview') editor.focus();
+    // re-elects the follower explicitly through syncNow. Never behind an overlay: runShellCommand closes 设置 and the
+    // palette first, and changes no mode under a question.
+    if (!initial && m !== 'preview' && !overlayUp()) editor.focus();
     // That focus() is ours, not the user's: its `focusin` just made the editor drop the preview's
     // mirror. Put the remembered focus line back so both panes keep tinting the same line (CONTRACT §9).
     if (!initial) focusLine.reassert();
-    if (plan && pos) restorePosition([{ pane: plan.follower, pos }], { follow: m === 'split', modeSwitch: true });
+    if (plan && pos) restorePosition([{ pane: plan.follower, pos }], { follow: m === 'split', settle: true });
     // CONTRACT §12.11: whether an editor command may act depends on the mode — the toolbar's buttons, the palette (when
     // open) and the keys read it again, now (a session's end waiting to be shown is shown with it).
     cancelSessionEndRefresh();
@@ -1116,7 +1211,8 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     writeLocal(LS_MODE, m);
   };
   const setMode = (m: Mode): void => applyMode(m, false);
-  const cycleMode = (): void => setMode(MODES[(MODES.indexOf(layout.getMode()) + 1) % MODES.length]);
+  const nextMode = (): Mode => MODES[(MODES.indexOf(layout.getMode()) + 1) % MODES.length];
+  const cycleMode = (): void => setMode(nextMode());
 
   const narrowMq: MediaQueryList | null = typeof matchMedia === 'function' ? matchMedia(NARROW_QUERY) : null;
   const tocVis = createTocVisibility({
@@ -1176,10 +1272,17 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
   const ownSaveSettled = async (boundMs: number = SAVE_WAIT.ms): Promise<boolean> => {
     const end = Date.now() + boundMs;
     let wrote = false;
+    let hint = 0;
+    let hideHint = (): void => {};
     for (;;) {
       const now = Date.now();
       const mine = isDirty() ? [...pendingSaves].filter((s) => s.epoch === docEpoch && (!s.waitEnd || s.waitEnd > now)) : [];
-      if (!mine.length || now >= end) return wrote;
+      if (!mine.length || now >= end) {
+        clearTimeout(hint);
+        hideHint();
+        return wrote;
+      }
+      if (!hint) hint = window.setTimeout(() => { hideHint = toasts.show({ text: SAVE_WAIT_HINT, timeoutMs: 0 }); }, SAVE_WAIT_HINT_MS);
       for (const s of mine) if (!s.waitEnd) s.waitEnd = now + SAVE_WAIT.ms;
       let timer = 0;
       await Promise.race([
@@ -1242,20 +1345,20 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  text thrown away is written as its draft (this thread: the worker has moved on), and only when every one of
    *  those saves wrote is that draft — or the one this tab wrote before — deleted, as R2 says; a failed save or one
    *  that never settles leaves it, so the text can be recovered. */
-  const keepDraftWhileSaving = async (docId: string, text: string, version: number, saves: PendingSave[]): Promise<void> => {
+  const keepDraftWhileSaving = async (docId: string, text: string, version: number, saves: PendingSave[], untilSettled = false): Promise<void> => {
     const before = ownDraft && ownDraft.docId === docId ? ownDraft : null;
     const kept: DraftRecord = { docId, version, text, at: Date.now() };
     const put = putDraft(kept);
-    void Promise.all([put, ...saves.map((s) => s.done)]).then(([, ...wrote]) =>
+    const settled = Promise.all([put, ...saves.map((s) => s.done)]).then(([, ...wrote]) =>
       wrote.every(Boolean) ? delDraftIf(docId, (d) => sameDraft(d, kept) || sameDraft(d, before) || d.text === text) : undefined,
     );
-    await put;
+    await (untilSettled ? settled : put);
   };
   const discardDraftForClose = async (): Promise<void> => {
     draftsSuspended = true;
     w.draft('disable');
     const saving = savesOf(file.docId);
-    if (saving.length) return keepDraftWhileSaving(file.docId, editor.getText(), editor.version, saving);
+    if (saving.length) return keepDraftWhileSaving(file.docId, editor.getText(), editor.version, saving, true);
     w.draft('clear');
     await delOwnDraft(file.docId, editor.getText());
   };
@@ -1344,8 +1447,24 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  launch document). 'app', by itself: the R7 (a) re-read after its own save, the first document, the test hooks
    *  (__mdr.loadText / loadUrl, ?doc=). */
   type LoadBy = 'reader' | 'app';
-  /** 设置, the command palette or a question (.mdr-dialog) is on screen: a load does not take the keyboard from it. */
-  const overlayUp = (): boolean => settings.isOpen() || palette.isOpen() || !!els.overlay.querySelector('.mdr-dialog');
+  const questionUp = (): boolean => !!els.overlay.querySelector('.mdr-dialog');
+  /** 设置, the command palette or a question is on screen: a load does not take the keyboard from it. */
+  const overlayUp = (): boolean => settings.isOpen() || palette.isOpen() || questionUp();
+
+  /** Where the caret is, by line and column, for a text that takes the place of this one. */
+  const caretPlace = (): { line: number; col: number } => {
+    const { doc, selection } = editor.view.state;
+    const line = doc.lineAt(selection.main.head);
+    return { line: line.number, col: selection.main.head - line.from };
+  };
+  /** Puts it there, or as near as the text allows. Nothing scrolls. */
+  const putCaret = (c: { line: number; col: number }): void => {
+    const { doc } = editor.view.state;
+    const line = doc.line(Math.min(c.line, doc.lines));
+    let col = Math.min(c.col, line.length);
+    if (col > 0 && (line.text.charCodeAt(col) & 0xfc00) === 0xdc00) col--;   // (not between the two halves of a character)
+    editor.view.dispatch({ selection: { anchor: line.from + col } });
+  };
 
   /** `decidedDuring` (R7 (c)): saves that were in flight when the replacement was decided without a question
    *  (重新载入); they count for the discarded draft as if still in flight. */
@@ -1379,7 +1498,29 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     // R5: another document: its own offer (if any) starts afresh; `enable` below resumes the writes.
     r5 = null;
     r5Paused = false;
-    const v = editor.setDoc(f.text);
+    // Another document begins at its start. The one that is open already (重新载入, the read after its own save) goes on
+    // at the line being read, and the caret where it was: what is typed next goes there, not to the top of the file, out
+    // of sight. Left alone, the panes keep their scroll offsets, which are some other place in the new text: CodeMirror
+    // takes its own for a line before it has measured one.
+    const same = f.docId === file.docId && f.docId !== UNTITLED_ID;
+    const places = shownPanes(layout.getMode()).map((pane) => ({ pane, pos: same ? placeIn(pane) : { line: 1, fraction: 0 } }));
+    const editorMoves = editor.view.scrollDOM.scrollTop > 0 || !!settleTarget;
+    const caret = same ? caretPlace() : null;
+    const first = loadedVersion === 0;
+    const v = loadedVersion = editor.setDoc(f.text);
+    if (caret) putCaret(caret);
+    if (!first) {
+      endSettle();
+      if (!same) typoBurst = null;   // a size change in this very frame: its place is one of the old document
+      opened = null;
+      for (const t of places) {
+        // (the preview even when it is at the top: it keeps to the line it was last sent to for a moment, which a short
+        // text could not show, and would go there in this one)
+        if (t.pane === 'preview') opened = { version: v, pos: t.pos, moved: false };
+        else if (editorMoves) restorePosition([t], { settle: true, yields: !same });   // (⌘↓ at once: stays at the end)
+      }
+      sync.setEnabled(syncOn());
+    }
     file = f;
     docEpoch++;
     // R7 (a): opened while a save of this very file is still in flight (its wait ran out): once that save wrote,
@@ -1535,11 +1676,15 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     });
 
   /** The shell decodes a file with its real encoding (GBK, Big5, UTF-16 …) and writes it back the
-   *  same way; say so once, so 「为什么文件还是 GBK」 never becomes a surprise. */
+   *  same way; say so once, so 「为什么文件还是 GBK」 never becomes a surprise. A file that looks like another encoding
+   *  than the one it was read in, and on the web a file whose bytes were lost, get a warning instead. */
   const noteFileEncoding = (f: OpenedFile): void => {
+    if (lostBytes(f)) showDocToast({ text: NOT_UTF8_TOAST, kind: 'error', timeoutMs: ENCODING_WARNING_MS });
     if (!native || !f.path) return;
     const enc = encodingOf(f.path);
-    if (isLegacyEncoding(enc)) showDocToast({ text: LEGACY_ENCODING_TOAST(enc!) });
+    const other = suspectedEncodingOf(f.path);
+    if (enc && other) showDocToast({ text: SUSPECT_ENCODING_TOAST(enc, other), kind: 'error', timeoutMs: ENCODING_WARNING_MS });
+    else if (isLegacyEncoding(enc)) showDocToast({ text: LEGACY_ENCODING_TOAST(enc!) });
   };
 
   /** Re-read the document from disk, discarding what is in the editor. Only reachable from an
@@ -1647,10 +1792,13 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     }
     if (file.docId !== prevDocId) {
       // The worker keys drafts by docId: re-seed it under the new identity.
-      void drafts.del(file.docId);
+      // Not a legacy id: that is only a name, and another tab's document of the same name may own the draft.
+      if (file.source !== 'legacy') void drafts.del(file.docId);
       w.setDoc(file.docId, editor.version, editor.getText());
-      w.draft('enable');
-      if (!savedCurrent) w.draft('flush');
+      if (!draftsSuspended) {
+        w.draft('enable');
+        if (!savedCurrent) w.draft('flush');
+      }
     }
     if (file.handle || file.path) void recent.push({ docId: file.docId, name: file.name, handle: file.handle, path: file.path, openedAt: Date.now() });
     if (file.docId !== prevDocId) addNativeRecent(file.path);
@@ -1880,18 +2028,26 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  looked up by its data-id when it was re-rendered meanwhile), as routeToSession places it for a live session. Before,
    *  the panel's close left the focus on <body>, runEditorCommand found no session, and the command ran at CodeMirror's
    *  old caret — line 1 after opening a file — scrolling both panes to the top. That is 分栏 and 编辑: an editor command
-   *  that may not act now (预览, CONTRACT §12.11) does nothing at all — 设置 stays open, no record is used. */
+   *  that may not act now (预览, CONTRACT §12.11) does nothing at all — 设置 stays open, no record is used.
+   *  What gives the editor the keyboard (such a command, 编辑, 分栏) closes the palette too: up to 0.3.2 it stayed open in
+   *  front, and the Enter meant for it wrote a line into the document. While a question is up neither these nor 预览 do
+   *  anything, nor does the palette open, which would run its commands behind the question (CONTRACT §12.14 (a)). */
   const runShellCommand = (id: CommandId): void => {
     const editorScope = registry.get(id)?.scope === 'editor';
     if (editorScope && !editorCommandHere(id)) return;
+    const mode = id === 'view.cycleMode' ? nextMode() : MODES.find((m) => id === `view.mode.${m}`);
+    if ((editorScope || mode || id === 'view.palette') && questionUp()) return;
     const ended = editorScope && !previewEdit.sessionActive() ? overlaySessionBlock() : null;
     if (id !== 'view.settings') settings.close();
+    const fromPalette = (editorScope || (!!mode && mode !== 'preview')) && palette.isOpen();
+    if (fromPalette) palette.close();
     if (!editorScope) {
       registry.run(id);
+      if (fromPalette) editor.focus();   // (setMode does it too, but not for the mode that is on already)
       return;
     }
     if (ended) {
-      // Once: the palette stays open under a menu command, and the reader may move the caret from there before the next.
+      // Once: the reader may move the caret before the next one.
       settingsSession = paletteSession = null;
       const info = blockInfoOf(ended);
       if (info) caretIntoBlock(info);
@@ -1903,6 +2059,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  decided) the items do what ⌘Z / ⇧⌘Z do there (historyOutside: no switch to 分栏, no focus, the quiet route with
    *  预览可编辑 on); up to 0.3.0 they switched to 分栏 and focused the editor. */
   const runHistory = (cmd: typeof undo): void => {
+    if (questionUp()) return;
     settings.close();
     // Inside a preview session the menu items do what ⌘Z / ⇧⌘Z do there (decision U1: the session flushes,
     // steps the source's history and shows the result): hand the session the same keydown, instead of
@@ -1935,10 +2092,33 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
    *  before a session and throw both panes there. */
   const historyOutside = (redoIt: boolean): void => {
     previewEdit.commit();
-    if (previewEdit.isOn()) { source.history?.(redoIt); return; }
     const before = editor.view.state.doc;
-    (redoIt ? redo : undo)(editor.view);
-    if (editor.view.state.doc !== before) historySteps.note();
+    // Where the step changed the document, in the new one: scroll sync is off in 预览, so it is shown there by showStep
+    // (up to 0.3.2 an undo of something off screen looked like a dead key).
+    const steps: Change[] = [];
+    const off = editor.onChanges((_version, changes) => {
+      const doc = editor.view.state.doc;
+      const place = (pos: number): SourcePlace => {
+        const l = doc.lineAt(pos);
+        return { line: l.number, at: l.length ? (pos - l.from) / l.length : 0 };
+      };
+      let shift = 0;
+      for (const c of changes) {
+        const from = c.from + shift;
+        steps.push({ from: place(from), to: place(from + Math.max(0, c.insert.length - 1)) });
+        shift += c.insert.length - (c.to - c.from);
+      }
+    });
+    try {
+      if (previewEdit.isOn()) source.history?.(redoIt);
+      else {
+        (redoIt ? redo : undo)(editor.view);
+        if (editor.view.state.doc !== before) historySteps.note();
+      }
+    } finally {
+      off();
+    }
+    if (steps.length && layout.getMode() === 'preview') stepToShow = { version: editor.version, changes: steps };
   };
   /** Low finding: the editor-only shortcuts (标题 ⌘1–⌘6, 正文 ⌘0, 任务 ⌘⇧X, 查找 ⌘F, 跳转到行) pressed inside a
    *  preview session were silent no-ops. They stay editor-only — a session does not implement them — but
@@ -2021,8 +2201,10 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     // DataTransfer items are only readable synchronously inside the event: start reading now, confirm later.
     const pending = files.fromDrop(e.dataTransfer);
     const writesAtDrop = writes;
-    const dropName = e.dataTransfer.files?.[0]?.name ?? '';
-    const dropKey = dropPath(e.dataTransfer.files?.[0]) ?? nameKey(dropName);
+    // The one of the dropped files that opens (the first Markdown file), named when it cannot be read.
+    const dropped = droppedMarkdown(e.dataTransfer);
+    const dropName = dropped?.name ?? '';
+    const dropKey = dropPath(dropped) ?? nameKey(dropName);
     // Swallow a rejection now: it is reported when this drop's turn comes (it may wait for a question).
     pending.catch(() => undefined);
     // J25: the browser's NotReadableError text is English; say it in the app's own words.
@@ -2122,7 +2304,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       // The settle chain: its passes, and in 分栏 the wait that would turn scroll sync back on.
       cancelSettle();
       for (const ev of PANE_INPUT_EVENTS) {
-        editor.view.scrollDOM.removeEventListener(ev, onPaneInput, { capture: true });
+        editor.view.scrollDOM.removeEventListener(ev, onEditorInput, { capture: true });
         preview.el.removeEventListener(ev, onPaneInput, { capture: true });
       }
       document.removeEventListener('keydown', onKeyInput, true);
@@ -2135,6 +2317,7 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       fileMenu.dispose();
       toasts.dispose();
       sync.dispose();
+      changeShower.stop();
       preview.dispose();
       disposeEditor(editor);
       disposeToc(toc);

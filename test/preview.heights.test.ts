@@ -49,6 +49,15 @@ describe('HeightModel', () => {
     expect(m.scrollTopToLine(9999).line).toBe(4);   // never past the last line
   });
 
+  it('the very start is line 1, also when the first blocks are not drawn', () => {
+    const m = modelOf([[1, 26, BlockKind.Html], [27, 1], [28, 2, BlockKind.Heading], [30, 5]], [0, 0, 60, 100]);
+    expect(m.scrollTopToLine(0)).toEqual({ line: 1, fraction: 0 });
+    expect(m.lineToScrollTop(1, 0)).toBe(0);
+    expect(m.lineToScrollTop(28, 0)).toBe(0);
+    expect(m.scrollTopToLine(30)).toEqual({ line: 29, fraction: 0 });
+    expect(m.scrollTopToLine(60)).toEqual({ line: 30, fraction: 0 });
+  });
+
   it('builds tops lazily and finds blocks at boundaries', () => {
     const m = modelOf([[1, 2], [2, 3], [3, 1]], [50, 90, 30]);
     // `tops` / `heights` / `blocks` are persistent capacity buffers: only [0, count) is meaningful.

@@ -234,6 +234,19 @@ describe('the relayout (CONTRACT §12.3 steps 1-6)', () => {
     expect(pv.topVisible().fraction).toBeCloseTo(0.5, 6);
   });
 
+  it('a jump between the request and its frame is newer than the position captured: the relayout keeps the jump', () => {
+    const pv = middleOf4000();
+    requestPreviewRelayout(pv);
+    setType(pv, '20px', '1.75');
+    pv.scrollToLine(1, 0);                       // another document's start, a heading in the table of contents
+    frame();
+    expect(pv.topVisible()).toEqual({ line: 1, fraction: 0 });
+    requestPreviewRelayout(pv);                  // the next one captures anew
+    setType(pv, '16px', '1.75');
+    frame();
+    expect(pv.topVisible()).toEqual({ line: 1, fraction: 0 });
+  });
+
   it('a hidden pane defers the relayout to setVisible(true), which runs it at once and positions nothing', () => {
     const pv = middleOf4000();
     pv.setVisible(false);
@@ -705,18 +718,71 @@ describe('a chunk keeps its element for a selection end inside it or between two
     return pv;
   }
 
-  it('an end inside a chunk given back: built again in the same element, the caret still at (it, 0)', () => {
+  // OFFD-3 (0.3.3): up to 0.3.2 a far scroll gave back the chunk (or emptied the block) that held an end of the selection,
+  // and the end fell to the start of the empty chunk: a Shift-click then selected from there.
+  it('a far scroll gives back no chunk that holds an end of the selection, and empties no block that does; both go once the selection has', () => {
     const { pv } = setup();
     pv.applyStructure(structureFrom(prose(4000)));
     frame();
-    pv.applyHtml(htmlMsg([{ id: 3, flags: 0, payload: '<p>caret here</p>' }]));
+    pv.applyHtml(htmlMsg([{ id: 3, flags: 0, payload: '<p>caret here</p>' }, { id: 4, flags: 0, payload: '<p>no end here</p>' }]));
     frame();
-    sel().collapse(wrapper(pv, 3)!.querySelector('p')!.firstChild!, 3);   // a click in the preview's text
+    const text = wrapper(pv, 3)!.querySelector('p')!.firstChild!;
+    sel().collapse(text, 3);                                     // a click in the preview's text
     const c0 = chunksOf(pv)[0];
-    scrollTo(pv, at(2000));                                      // far: chunk 0 given back, emptied (0.2.1 too)
+    scrollTo(pv, at(1100));                                      // chunk 0 inside the keep margin, its blocks 20+ screens away
+    vi.advanceTimersByTime(1000);
+    expect(wrapper(pv, 3)!.contains(text), 'the block with the end is not emptied').toBe(true);
+    expect(wrapper(pv, 4)!.classList.contains('is-pending'), 'its neighbour is').toBe(true);
+    for (const b of [2000, 3900]) {
+      scrollTo(pv, at(b));
+      vi.advanceTimersByTime(1000);
+      expect(isDormant(c0), `at ${b}`).toBe(false);
+      expect(isDormant(chunksOf(pv)[1]), `at ${b}: the next chunk goes once it is past the keep margin`).toBe(b === 3900);
+      expectEnds([text, 3], [text, 3], `at ${b}`);
+    }
+    // The other end in the window: both ends' chunks stay, wherever the reader goes.
+    pv.applyHtml(htmlMsg([{ id: 3901, flags: 0, payload: '<p>the far end</p>' }]));
+    frame();
+    const far = wrapper(pv, 3901)!.querySelector('p')!.firstChild!;
+    sel().setBaseAndExtent(text, 3, far, 7);                     // a Shift-click there
+    for (const b of [2000, 300, 2700]) {                         // (0 is past the keep margin at 2000 and 2700, 15 at 300)
+      scrollTo(pv, at(b));
+      vi.advanceTimersByTime(1000);
+      expectEnds([text, 3], [far, 7], `at ${b}, between the ends`);
+      if (b === 300) expect(isDormant(chunksOf(pv)[14]), 'the chunk before the far end is given back').toBe(true);
+    }
+    sel().removeAllRanges();
+    for (const b of [2690, 300]) { scrollTo(pv, at(b)); vi.advanceTimersByTime(1000); }
+    expect(text.isConnected || far.isConnected).toBe(false);
+  });
+
+  it('nor one that holds the focus (a link tabbed to); it goes once the focus has moved on', () => {
+    const { pv } = setup();
+    pv.applyStructure(structureFrom(prose(4000)));
+    frame();
+    pv.applyHtml(htmlMsg([{ id: 3, flags: 0, payload: '<p><a href="#x">link</a></p>' }]));
+    frame();
+    const link = wrapper(pv, 3)!.querySelector('a')!;
+    link.focus();
+    scrollTo(pv, at(3900));
+    vi.advanceTimersByTime(1000);
+    expect(document.activeElement).toBe(link);
+    link.blur();
+    scrollTo(pv, at(3890));
+    vi.advanceTimersByTime(1000);
+    expect(isDormant(chunksOf(pv)[0])).toBe(true);
+  });
+
+  // An end can still be in an empty chunk: a selection dragged or a caret put there, as in the cases below.
+  it('an end inside a dormant chunk: built again in the same element, the caret still at (it, 0)', () => {
+    const { pv } = setup();
+    pv.applyStructure(structureFrom(prose(4000)));
+    frame();
+    const c0 = chunksOf(pv)[0];
+    scrollTo(pv, at(2000));                                      // far: chunk 0 given back
     expect(isDormant(c0)).toBe(true);
     expect(chunksOf(pv)[0]).toBe(c0);
-    expectEnds([c0, 0], [c0, 0], 'evicted');
+    sel().collapse(c0, 0);
     const w = watchBuilds();
     expect(build(pv, 0)).toBe('0:kept');                        // chunk 1 stayed live (the keep margin)
     expect(c0.childElementCount).toBe(256);
@@ -727,16 +793,16 @@ describe('a chunk keeps its element for a selection end inside it or between two
   });
 
   /**
-   * A range between the text of block 301 (chunk 1) and the wrapper of block 2001 (chunk 7, pending), made forwards (its
-   * anchor in chunk 1) or backwards (its anchor in chunk 7); then the chunk holding one end is given back and built again:
-   *  - 'earlier': a far scroll gives chunks 0..2 back (chunk 7 is kept: the keep margin), then chunk 1 is built again —
-   *    the range's earlier end has been at (chunk 1's element, 0) since the eviction;
-   *  - 'later': a farther scroll gives chunks 1 and 7 back, then chunk 7 is built again while chunk 1 stays dormant — the
-   *    later end has been at (chunk 7's element, 0), the earlier one stays at (chunk 1's element, 0).
+   * A range between chunk 1 and chunk 7, made forwards (its anchor in chunk 1) or backwards (its anchor in chunk 7) while
+   * the chunk of one end is dormant; then that chunk is built again:
+   *  - 'earlier': chunks 0..2 dormant, chunk 7 live: from (chunk 1's element, 0) to the wrapper of block 2001; then chunk 1
+   *    is built;
+   *  - 'later': chunks 1 and 7 dormant: from (chunk 1's element, 0) to (chunk 7's element, 0); then chunk 7 is built while
+   *    chunk 1 stays dormant.
    * No end is in the article between chunks, so every chunk without an end gets a fresh element.
    */
   for (const moved of ['earlier', 'later'] as const) {
-    it(`a range with its ${moved} end in a chunk given back, forwards and backwards: built again in the same element, both ends and their roles unchanged`, () => {
+    it(`a range with its ${moved} end in a dormant chunk, forwards and backwards: built again in the same element, both ends and their roles unchanged`, () => {
       for (const backward of [false, true]) {
         const ctx = `${moved} end, ${backward ? 'backward' : 'forward'}`;
         const { pv } = setup();
@@ -745,17 +811,14 @@ describe('a chunk keeps its element for a selection end inside it or between two
         scrollTo(pv, at(2000));                                  // chunks 6..9 built
         const far = wrapper(pv, 2001)!;                          // block index 2000, in chunk 7
         scrollTo(pv, at(300));                                   // chunks 0..2 live; 6 and 7 kept (the keep margin)
-        pv.applyHtml(htmlMsg([{ id: 301, flags: 0, payload: '<p>one end</p>' }]));
-        frame();
-        const text = wrapper(pv, 301)!.querySelector('p')!.firstChild!;
-        if (backward) sel().setBaseAndExtent(far, 0, text, 4); else sel().setBaseAndExtent(text, 4, far, 0);
         const c1 = chunksOf(pv)[1], c7 = chunksOf(pv)[7];
         scrollTo(pv, at(moved === 'earlier' ? 3000 : 3900));
         expect(isDormant(c1), `${ctx}: chunk 1 given back`).toBe(true);
         expect(isDormant(c7), `${ctx}: chunk 7 given back`).toBe(moved === 'later');
         const early: Point = [c1, 0], late: Point = moved === 'earlier' ? [far, 0] : [c7, 0];
         const [anchor, focus] = backward ? [late, early] : [early, late];
-        expectEnds(anchor, focus, `${ctx}, given back`);
+        sel().setBaseAndExtent(...anchor, ...focus);
+        expectEnds(anchor, focus, `${ctx}, made`);
         const w = watchBuilds();
         expect(build(pv, at(moved === 'earlier' ? 300 : 2000)), ctx).toBe(moved === 'earlier' ? '0:fresh 1:kept 2:fresh' : '6:fresh 7:kept 8:fresh 9:fresh');
         const kept = moved === 'earlier' ? c1 : c7;
@@ -842,11 +905,10 @@ describe('a chunk keeps its element for a selection end inside it or between two
     pv.applyStructure(structureFrom(prose(4000)));
     frame();
     scrollTo(pv, at(300));                                       // chunks 0..2 live
-    sel().collapse(wrapper(pv, 301)!, 0);                         // in chunk 1
     scrollTo(pv, at(3000));                                      // chunks 0..2 given back
     const c0 = chunksOf(pv)[0], c1 = chunksOf(pv)[1], c2 = chunksOf(pv)[2];
     expect(isDormant(c0) && isDormant(c1) && isDormant(c2)).toBe(true);
-    expectEnds([c1, 0], [c1, 0], 'evicted');
+    sel().collapse(c1, 0);
     pv.applyStructureDelta(deltaMsg(256, 256, [], -256, 2, [], 3744));   // every block of chunk 1 deleted (⌘Z of a paste)
     const art = article(pv);
     expect(c1.isConnected).toBe(false);

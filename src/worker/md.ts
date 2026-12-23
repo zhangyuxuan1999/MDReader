@@ -6,6 +6,7 @@ import { HTML_FLAG_PLAIN, HTML_FLAG_RESERVED, HTML_FLAG_TRUSTED, type RenderOpti
 import { T } from '../shared/i18n';
 import { highlightCode } from './highlight';
 import { escapeHtml, mathPlugin, type MathOutput } from './math';
+import { settleTokens } from './tags';
 
 export interface Reference { href: string; title: string }
 export type References = Record<string, Reference>;
@@ -20,6 +21,8 @@ export interface BlockEnv {
   noHighlight?: boolean;
   /** KaTeX output (CONTRACT §6): the export asks for 'html' so formulas never render twice offline. */
   mathOutput?: MathOutput;
+  /** Set by the parse: a raw tag of the source is not rendered as it is (tags.ts). The edit gate refuses such a block. */
+  tagsSettled?: boolean;
 }
 
 export interface Rendered { html: string; flags: number }
@@ -133,6 +136,10 @@ export function createMarkdownWith(opts: RenderOptions, highlight: Highlighter |
         if (slug !== undefined) t.attrSet('id', slug);
       }
     }
+  });
+
+  md.core.ruler.push('settle_tags', (state) => {
+    if (settleTokens(state.tokens, escapeHtml)) (state.env as BlockEnv).tagsSettled = true;
   });
 
   md.renderer.rules.fence = (tokens, idx, _o, env) => {

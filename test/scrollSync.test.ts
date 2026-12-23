@@ -107,6 +107,127 @@ describe('createScrollSync', () => {
     expect(f.preview.el.scrollTop).toBe(490);
   });
 
+  // 0.3.3: the tick of a task while the preview still settles after a jump used to pull the editor to the preview's top line.
+  it('ticking a task (a press on its checkbox, the focus that gives it, Space on it) elects nothing: a preview scroll still on its way leaves the editor alone', () => {
+    const f = fakes();
+    f.preview.el.innerHTML = '<ul><li><input type="checkbox"> <a href="#x">task</a></li></ul><p>text</p>';
+    document.body.append(f.preview.el);
+    const sync = createScrollSync(f.editorApi, f.previewApi, createBus());
+    sync.setEnabled(true);
+    vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+    const box = f.preview.el.querySelector('input')!;
+    const send = (t: Element, e: Event): boolean => t.dispatchEvent(e);
+    const press = (t: Element): void => {
+      send(t, new Event('pointerdown', { bubbles: true }));
+      if (t === box) send(t, new Event('focusin', { bubbles: true }));
+    };
+    const key = (t: Element, k: string): boolean => send(t, new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    f.preview.el.scrollTop = 400;
+    for (const [what, tick] of [['a press', () => press(box)], ['Space', () => key(box, ' ')]] as const) {
+      tick();
+      f.firePreviewScroll();
+      expect(f.editor.scrollToLine, what).not.toHaveBeenCalled();
+      f.setEditorTop(77);
+      f.fireEditorScroll();
+      expect(f.preview.el.scrollTop, `${what}: the editor still leads`).toBe(760);
+      vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+      f.preview.el.scrollTop = 400;
+    }
+    // Everything else on the preview still makes it lead: a press on text, another key on the box, Tab to it, the wheel.
+    const back = (): void => { send(f.editor.view.scrollDOM, new Event('wheel')); vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000); f.editor.scrollToLine.mockClear(); };
+    for (const [what, act] of [
+      ['a press on text', () => press(f.preview.el.querySelector('p')!)],
+      ['PageDown on the box', () => key(box, 'PageDown')],
+      ['Tab to the box', () => { key(f.preview.el.querySelector('p')!, 'Tab'); back(); send(box, new Event('focusin', { bubbles: true })); }],
+      ['the wheel over the box after a tick', () => { press(box); send(box, new Event('wheel', { bubbles: true })); }],
+    ] as const) {
+      back();
+      act();
+      vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+      f.firePreviewScroll();
+      expect(f.editor.scrollToLine, what).toHaveBeenCalledWith(41, 0);
+    }
+    sync.dispose();
+    f.preview.el.remove();
+  });
+
+  // After a tick the item is rendered anew and the focus is on <body>: neither pane hears the keys, and the browser
+  // scrolls the pane that was pressed last. Before 0.3.3 the press itself made the preview the master.
+  describe('a scroll key pressed with the focus on <body>', () => {
+    const body = (key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(e);
+      return e;
+    };
+    const press = (t: Element): void => { t.dispatchEvent(new Event('pointerdown', { bubbles: true })); };
+    let f: ReturnType<typeof fakes>;
+    let sync: ReturnType<typeof createScrollSync>;
+    let box: HTMLElement;
+    let other: HTMLElement;
+    beforeEach(() => {
+      f = fakes();
+      f.preview.el.innerHTML = '<ul><li><input type="checkbox"> task</li></ul>';
+      box = f.preview.el.querySelector('input')!;
+      other = document.createElement('button');
+      document.body.append(f.editor.view.scrollDOM, f.preview.el, other);
+      sync = createScrollSync(f.editorApi, f.previewApi, createBus());
+      sync.setEnabled(true);
+      vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+      f.preview.el.scrollTop = 400;
+    });
+    afterEach(() => { sync.dispose(); document.body.replaceChildren(); });
+
+    it('after a tick the preview leads, whichever key it is, and wherever the wheel was in between', () => {
+      for (const key of ['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' ']) {
+        f.editor.view.scrollDOM.dispatchEvent(new Event('wheel'));   // the editor leads
+        vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+        press(box);
+        f.editor.view.scrollDOM.dispatchEvent(new Event('wheel'));
+        body(key);
+        f.editor.scrollToLine.mockClear();
+        f.firePreviewScroll();
+        expect(f.editor.scrollToLine, key).toHaveBeenCalledWith(41, 0);
+        vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+      }
+    });
+
+    it('after a press in the editor the editor leads', () => {
+      press(box);
+      body('PageDown');                       // the preview leads
+      press(f.editor.view.scrollDOM);
+      vi.advanceTimersByTime(SYNC_SUPPRESS_MS + 1000);
+      f.preview.el.dispatchEvent(new Event('wheel'));
+      body('PageDown');
+      f.firePreviewScroll();
+      expect(f.editor.scrollToLine).not.toHaveBeenCalled();
+    });
+
+    it('nothing is elected by another key (⌘Z after a tick), a key already taken, a key elsewhere, or after a press outside both panes', () => {
+      press(box);
+      body('z', { metaKey: true });
+      body('Tab');
+      const take = (e: Event): void => e.preventDefault();
+      window.addEventListener('keydown', take, true);
+      body('PageDown');
+      window.removeEventListener('keydown', take, true);
+      other.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+      press(other);
+      body('PageDown');
+      f.firePreviewScroll();
+      expect(f.editor.scrollToLine).not.toHaveBeenCalled();
+    });
+
+    it('dispose takes the listeners off the document', () => {
+      const off = vi.spyOn(document, 'removeEventListener');
+      const on = vi.spyOn(document, 'addEventListener');
+      const s = createScrollSync(f.editorApi, f.previewApi, createBus());
+      s.dispose();
+      expect(on.mock.calls.length).toBe(2);
+      expect(off.mock.calls).toEqual(on.mock.calls);
+      vi.restoreAllMocks();
+    });
+  });
+
   it('syncNow forces one pass regardless of enabled state', () => {
     const f = fakes();
     const sync = createScrollSync(f.editorApi, f.previewApi, createBus());
@@ -264,14 +385,20 @@ describe('document tail (lead decision 1)', () => {
     }
   });
 
-  it('clamps a preview target past the end to the pane\'s scroll range instead of anchoring to it', () => {
+  it('a preview target past the end: the pane goes to its end, once, and keeps the line for when the end is drawn taller', () => {
     const f = tailFakes();
+    // As a browser does: scrollTop stops at the end of the range.
+    f.preview.scrollToLine.mockImplementation((line: number, fraction = 0) => {
+      f.preview.el.scrollTop = Math.min(1100, (line - 1 + fraction) * PX_PER_LINE);
+    });
     const sync = createScrollSync(f.editorApi, f.previewApi, createBus());
     sync.setEnabled(true);
     f.setEditorTop(150);                      // beyond this document: 1490 px, past the 1100 px maximum
     f.fireEditorScroll();
     expect(f.preview.el.scrollTop).toBe(1100);
-    expect(f.preview.scrollToLine).not.toHaveBeenCalled();   // no unreachable anchor for the next 600 ms
+    // Through scrollToLine, whose anchor puts the line back while blocks are measured (0.3.3: up to 0.3.2 the pane was
+    // written to 1100 and left there, however much taller the end turned out to be).
+    expect(f.preview.scrollToLine).toHaveBeenCalledWith(150, 0);
     // and the settle chain sees itself as on target, so it stops instead of re-writing every frame
     f.preview.scrollToLine.mockClear();
     frame();

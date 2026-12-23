@@ -568,6 +568,15 @@ describe('createRenderCore', () => {
     expect(e.html).not.toContain('<math');
   });
 
+  it('a line of dashes typed below a text is a heading at once, and none when it is code', async () => {
+    const h = harness();
+    h.core.handle({ type: 'setDoc', docId: 'd', version: 1, text: 'Title\nab\n\ntext' });
+    h.take();
+    const items = (m: FromWorker[]): string[] | undefined => (m.find((x) => x.type === 'outline') as Extract<FromWorker, { type: 'outline' }> | undefined)?.items.map((e) => e.text);
+    expect(items(await h.edit(2, [{ from: 6, to: 8, insert: '==' }]))).toEqual(['Title']);
+    expect(items(await h.edit(3, [{ from: 6, to: 8, insert: 'ab' }]))).toEqual([]);
+  });
+
   it('README pattern: <details> region is one Html block; markdown headings inside the region are in the outline', async () => {
     const h = harness();
     h.core.handle({ type: 'setDoc', docId: 'd', version: 1, text: '<details>\n<summary>S</summary>\n\n# Inside\n\n</details>\n\n<div align="center">\n\n# Centered\n\n</div>\n' });

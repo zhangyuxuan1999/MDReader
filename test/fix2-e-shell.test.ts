@@ -3,7 +3,14 @@
 //    the packaged shell (no dev URL) lets no page-initiated navigation through.
 //  - warnReplaced: the save promise (U+FFFD written back) is made only for a file read as UTF-8.
 import { describe, expect, it } from 'vitest';
-import { isDevReload, isOnOrigin, replacedBytesWarning } from '../electron/paths.mjs';
+import { isDevReload, isExternalUrl, isOnOrigin, replacedBytesWarning } from '../electron/paths.mjs';
+
+describe('isExternalUrl: which links of a document the shell hands to the system', () => {
+  it('http, https, mailto and tel, in any case; nothing else', () => {
+    for (const u of ['https://example.com/a', 'http://example.com', 'MAILTO:a@b.example', 'mailto:a@b.example?subject=Hi', 'tel:+4912345']) expect(isExternalUrl(u), u).toBe(true);
+    for (const u of ['', 'a.md', '//example.com', 'file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'app://mdreader/index.html', 'vscode://file/x', 'blob:https://a.example/1', 'sms:123', 'facetime:1']) expect(isExternalUrl(u), u).toBe(false);
+  });
+});
 
 describe('S3: isDevReload / isOnOrigin', () => {
   const dev = 'http://localhost:5305';

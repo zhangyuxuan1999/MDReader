@@ -29,7 +29,8 @@ const changed = (a: Buffer, b: Buffer) => {
 /** The meta readFileInfo stores, and the bytes an unmodified save writes with it. */
 const metaOf = (d: Decoded, b: Buffer) => {
   const table = d.replaced ? undefined : N.saveTableOf(d.text, d.encoding, b);
-  return { encoding: d.encoding, bom: d.bom, eol: N.eolOf(d.text), ...(table ? { table } : {}) };
+  const gb18030 = N.gb18030Euro(d.text, d.encoding, b);
+  return { encoding: d.encoding, bom: d.bom, eol: N.eolOf(d.text), ...(table ? { table } : {}), ...(gb18030 ? { gb18030 } : {}) };
 };
 const saveNew = (d: Decoded, b: Buffer, add = '') => N.encodeText(d.text + add, metaOf(d, b)) as Buffer;
 const saveOld = (d: Decoded, add = '') => O.encodeText(d.text + add, { encoding: d.encoding, bom: d.bom, eol: O.eolOf(d.text) }) as Buffer;
@@ -155,14 +156,13 @@ describe('holds: step 3, unmodified / +1 ASCII saves for every way a file is rea
       expect(plus.subarray(0, b.length).equals(b)).toBe(true);
     });
   }
-  // K24 (H27): pre-existing (identical in 0.1.1), deferred past 0.2.0 by the lead (Stage-2c decisions).
-  it.fails('DEC-3 (pre-existing, same in 0.1.1): GB18030 with a four-byte sequence cannot be saved back (save refuses, nothing written)', () => {
+  // K24 (H27): 0.1.0 to 0.3.2 refused this save; an it.fails up to then. Fixed after 0.3.2 (CONTRACT §12.14 (h)).
+  it('DEC-3: GB18030 with a four-byte sequence is saved back byte-exact', () => {
     const b = Buffer.concat([encGbk('# 标题\n'), H('95328236'), A('\n')]);
     const n = decodeNew(b);
     const o = decodeOld(b);
     expect(n).toMatchObject({ text: o.text, encoding: 'gbk' });
     expect(() => saveOld(o)).toThrow(/另存为/);
-    // fixed when this passes: a gb18030 reading saves back byte-exact
     expect(saveNew(n, b).equals(b)).toBe(true);
   });
   it('lenient UTF-8 (K11): the save writes EF BF BD exactly where the invalid bytes were, nothing else changes', () => {

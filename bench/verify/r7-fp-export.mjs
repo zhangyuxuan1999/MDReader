@@ -2,11 +2,13 @@
 // take (DOMPurify throws on a processing instruction named form, in Chromium only). Two pages on the same dev server: the
 // tree (/src) and the frozen copy of the released 0.2.0 (test/fixtures/src-0.2.0, the page's entry rewritten). Every
 // document is loaded and exported through the real command (registry 'file.exportHtml'), the download read back.
-//   - documents that do not throw: the tree's export is byte-identical to the frozen copy's (whole file; the body too);
-//   - documents that throw: the frozen copy fails with the toast (as 0.2.0); the tree exports; its body holds one md-error
-//     box per throwing block with the notice and the block's HTML as text; outside those boxes the body is exactly the
-//     frozen copy's export of the same document with the instruction renamed (`<?forms`, which does not throw); no raw
-//     processing instruction, script, event handler or javascript: URL in the body.
+//   - documents that do not throw: the body of the tree's export is byte-identical to the frozen copy's (up to 0.2.x the
+//     whole file was; since 0.3.0 the style sheet in its head has the reading typography);
+//   - documents that throw: the frozen copy fails with the toast (as 0.2.0); the tree exports (since 0.3.3, CONTRACT
+//     §12.14 (g), without an md-error box): its body is exactly the frozen copy's export of the same document with the
+//     instruction renamed (`<?forms`, which does not throw); no raw processing instruction, script, event handler or
+//     javascript: URL in it.
+// The ids of headings are left out: since 0.3.3 they follow what a heading shows, and none is taken away (§12.14 (o)).
 //   MDR_PORT=5468 node bench/verify/r7-fp-export.mjs
 // Writes nothing in the tree. Global timeout 110 s.
 import { readFileSync } from 'node:fs';
@@ -69,8 +71,8 @@ async function exportOf({ page }, text) {
   const toast = await page.evaluate(() => Array.from(document.querySelectorAll('.mdr-toast')).map((t) => t.textContent).join(' | '));
   return { file, toast };
 }
-const bodyOf = (f) => f.slice(f.indexOf('<article'), f.lastIndexOf('</article>'));
-const ERR_RE = /<div class="md-error"><p>[^<]*<\/p><pre>[^<]*<\/pre><\/div>/g;
+const bodyOf = (f) => f.slice(f.indexOf('<article'), f.lastIndexOf('</article>')).replace(/(<h[1-6][^>]*?) id="[^"]*"/g, '$1');
+const ERR_RE = /class="md-error"/;
 
 let fails = 0;
 const res = (ok, name, msg) => { if (!ok) fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  — ${msg}`); };
@@ -81,10 +83,10 @@ try {
   for (const [name, text] of PLAIN) {
     const a = await exportOf(tree, text);
     const b = await exportOf(frozen, text);
-    const ok = a.file !== null && b.file !== null && a.file === b.file;
-    res(ok, `plain:${name}`, ok ? `identical (${a.file.length} bytes)` : `tree ${a.file?.length ?? a.toast} frozen ${b.file?.length ?? b.toast}${a.file && b.file && bodyOf(a.file) === bodyOf(b.file) ? ' (bodies equal)' : ''}`);
+    const ok = a.file !== null && b.file !== null && bodyOf(a.file) === bodyOf(b.file);
+    res(ok, `plain:${name}`, ok ? `the same body (${bodyOf(a.file).length} characters)` : `tree ${a.file?.length ?? a.toast} frozen ${b.file?.length ?? b.toast}`);
   }
-  for (const [name, text, boxesWanted] of THROW) {
+  for (const [name, text] of THROW) {
     const a = await exportOf(tree, text);
     const b = await exportOf(frozen, text);
     const renamed = await exportOf(frozen, text.replace(/<\?form/gi, (m) => m + 's'));
@@ -92,28 +94,15 @@ try {
     if (b.file !== null || !/导出 HTML失败：/.test(b.toast)) notes.push(`frozen did not fail as 0.2.0 does (${b.toast})`);
     if (a.file === null) { res(false, `throw:${name}`, `tree export failed: ${a.toast}${notes.length ? '; ' + notes.join('; ') : ''}`); continue; }
     const body = bodyOf(a.file);
-    const boxes = body.match(ERR_RE) ?? [];
-    const expectBoxes = boxesWanted ?? (text.match(/<\?form/gi) ?? []).length;
-    if (boxes.length !== expectBoxes) notes.push(`${boxes.length} error boxes, expected ${expectBoxes}`);
-    for (const bx of boxes) if (!/渲染此段落时出错：/.test(bx) || !/&lt;\?form/i.test(bx)) notes.push(`box without notice or text: ${bx}`);
-    const outside = body.replace(ERR_RE, '');
-    if (/<\?|<script|\son[a-z]+=|javascript:/i.test(outside)) notes.push(`unsafe outside the boxes: ${outside.slice(0, 200)}`);
+    if (ERR_RE.test(body)) notes.push('an error box');
+    if (/<\?|<script|\son[a-z]+=|javascript:/i.test(body)) notes.push(`unsafe: ${body.slice(0, 200)}`);
     if (a.toast) notes.push(`toast: ${a.toast}`);
-    // outside the boxes: exactly the frozen export of the renamed document, its renamed blocks cut out the same way
     if (renamed.file === null) notes.push('renamed document did not export on the frozen copy');
     else {
       const rb = bodyOf(renamed.file);
-      const parts = body.split(ERR_RE);
-      let at = 0, ok = true;
-      for (let k = 0; k < parts.length; k++) {
-        const i = rb.indexOf(parts[k], at);
-        if (i < 0 || (k === 0 && i !== 0)) { ok = false; break; }
-        at = i + parts[k].length;
-      }
-      if (!ok || (parts.length && at !== rb.length)) notes.push(`blocks outside the boxes differ from the frozen export:\n   tree   ${JSON.stringify(body)}\n   frozen ${JSON.stringify(rb)}`);
-      if (a.file.slice(0, a.file.indexOf('<article')) !== renamed.file.slice(0, renamed.file.indexOf('<article'))) notes.push('head differs from the frozen export');
+      if (body !== rb) notes.push(`differs from the frozen export:\n   tree   ${JSON.stringify(body)}\n   frozen ${JSON.stringify(rb)}`);
     }
-    res(notes.length === 0, `throw:${name}`, notes.length ? notes.join('; ') + `\n   body ${JSON.stringify(body.slice(0, 400))}` : `exported, ${boxes.length} box(es); frozen: ${b.toast}; sample ${JSON.stringify(boxes[0])}`);
+    res(notes.length === 0, `throw:${name}`, notes.length ? notes.join('; ') + `\n   body ${JSON.stringify(body.slice(0, 400))}` : `as the frozen export of the renamed document (${body.length} characters); frozen: ${b.toast}`);
   }
   console.log(`page errors: tree ${tree.errs.length} frozen ${frozen.errs.length} ${[...tree.errs, ...frozen.errs].slice(0, 2).join(' | ')}`);
   console.log(`${fails} failing`);

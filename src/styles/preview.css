@@ -23,6 +23,8 @@
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: contain;
 }
+/* It has the focus only while a scrolling key is down (src/app/scrollKeys.ts). */
+.mdr-preview:focus { outline: none; }
 
 .mdr-preview__body {
   max-width: 46em;
@@ -47,6 +49,13 @@
   padding: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto var(--chunk-h, 7168px);
+}
+/* An end of the selection lies in the chunk, or the browser is copying (src/preview/wholeCopy.ts): laid out wherever it
+   is, with the containment content-visibility:auto gives it on screen. */
+.md-chunk.holds-end,
+.is-copying .md-chunk {
+  content-visibility: visible;
+  contain: layout style paint;
 }
 /* A dormant chunk holds no wrappers at all: far from the materialization window even an empty pending
    <section> costs ≈1 KB of renderer memory (element + attributes + computed style + layout box), which is
@@ -282,6 +291,12 @@
 .mdr-preview__body .md-plain__piece {
   content-visibility: auto;
   contain-intrinsic-size: auto var(--piece-h, 28px);
+}
+/* As a chunk with an end of the selection, or during a copy. */
+.mdr-preview__body .md-plain__piece.holds-end,
+.mdr-preview__body.is-copying .md-plain__piece {
+  content-visibility: visible;
+  contain: layout style paint;
 }
 .mdr-preview__body .md-block > .md-plain:last-child { margin-bottom: 1em; }
 

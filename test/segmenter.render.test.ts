@@ -10,7 +10,7 @@ import { BlockKind, DEFAULT_RENDER_OPTIONS, type OutlineEntry } from '../src/sha
 import { createDoc } from '../src/worker/doc';
 import { blockSource, buildBlocks, mayDefineReference, segmentAll } from '../src/worker/segmenter';
 import { createMarkdown } from '../src/worker/md';
-import { buildOutline } from '../src/worker/outline';
+import { buildOutline, createOutlineState, updateOutline } from '../src/worker/outline';
 
 const reference = new MarkdownIt({ html: true, linkify: true, typographer: false, breaks: false })
   .enable(['table', 'strikethrough'])
@@ -129,6 +129,236 @@ describe('outline mirrors the rendered headings', () => {
       [2, 'H', 1],
       [1, 'first second', 2],
     ]);
+  });
+});
+
+// CONTRACT §12.14 (p)
+describe('headings that a comment, code or an empty first line stand before', () => {
+  const F = '`'.repeat(3);
+  const both = (text: string, want: Array<[number, string, number]>): void => {
+    expectSameAsReference(text);
+    expect(outline(text), text).toEqual(want);
+  };
+
+  it('a comment, a <script>, a <style> or a <pre> ends with its own end: Markdown goes on in the next line', () => {
+    both('<!-- made by a tool -->\n# Title\n\ntext\n', [[1, 'Title', 2]]);
+    both('<!-- one\n\n# not this\n-->\n# Title\n## Next\n', [[1, 'Title', 5], [2, 'Next', 6]]);
+    both('<!-- c -->\nTitle\n=====\n', [[1, 'Title', 2]]);
+    both('<!-- a -->\n<!-- b -->\n# Title\n', [[1, 'Title', 3]]);
+    both(`<script>\nlet a = 1;\n\n# not this\n</script>\n# Title\n`, [[1, 'Title', 6]]);
+    both('<style>a{}</style>\n# Title\n', [[1, 'Title', 2]]);
+    both('<pre>\n# not this\n\n# nor this\n</pre>\n# Title\n', [[1, 'Title', 6]]);
+    both('text\n<!-- c -->\n# Title\n', [[1, 'Title', 3]]);
+    both('- item\n\n<!-- c -->\n# Title\n', [[1, 'Title', 4]]);
+    both('<details>\n<summary>s</summary>\n\n<!-- c -->\n# Title\n\n</details>\n', [[1, 'Title', 5]]);
+    // other HTML goes on to the next empty line, as before, with a comment in it too
+    both('<div>x</div>\n# not this\n\n# Title\n', [[1, 'Title', 4]]);
+    both('<div>\n<!-- c -->\n# not this\n</div>\n\n# Title\n', [[1, 'Title', 6]]);
+    // what follows is a block of its own kind
+    const kinds = (text: string): BlockKind[] => segmentAll(createDoc(text).lines).map((b) => b.kind);
+    expect(kinds('<!-- toc -->\n- [a](#a)\n- [b](#b)\n')).toEqual([BlockKind.Html, BlockKind.List]);
+    expect(kinds('<!-- prettier-ignore -->\n| a |\n| - |\n| 1 |\n')).toEqual([BlockKind.Html, BlockKind.Table]);
+  });
+
+  it('a code block that begins in the line of a list marker ends with its own fence, or with the item', () => {
+    both(`# Top\n\n1. ${F}bash\n   npm i\n   ${F}\n\n## Second\n\n## Third\n`, [[1, 'Top', 1], [2, 'Second', 7], [2, 'Third', 9]]);
+    both('- ~~~\n  # not this\n\n  code\n  ~~~\n\n# Title\n', [[1, 'Title', 7]]);
+    both(`- 1. ${F}js\n     a\n     ${F}\n\n# Title\n`, [[1, 'Title', 5]]);
+    both(`10. ${F}\n    a\n    ${F}\n11. ${F}\n    b\n    ${F}\n\n# Title\n`, [[1, 'Title', 8]]);
+    // the end may stand up to three spaces further in, and not further
+    both(`- ${F}\n  a\n     ${F}\n\n# Title\n`, [[1, 'Title', 5]]);
+    both(`- ${F}\n  a\n      ${F}\n  # not this\n  ${F}\n\n# Title\n`, [[1, 'Title', 7]]);
+    // a longer fence, another character: only its own end counts
+    both(`- ${F}${F}\n  ${F}\n\n  # not this\n  ${F}${F}\n\n# Title\n`, [[1, 'Title', 7]]);
+    both(`- ~~~\n  ${F}\n\n  # not this\n  ~~~\n\n# Title\n`, [[1, 'Title', 7]]);
+    // never closed: the item is its end, and the empty lines before that are not the item's
+    both(`- ${F}\n  a\n\n  b\n\n# Title\n`, [[1, 'Title', 6]]);
+    both(`- ${F}\n  a\n\n\ntext\n\n# Title\n`, [[1, 'Title', 7]]);
+    both(`- ${F}\n  a\n\nTitle\n=====\n`, [[1, 'Title', 4]]);
+    both(`- ${F}\n  a\n- b\n\n# Title\n`, [[1, 'Title', 5]]);
+    // code in a line of text is no code block
+    both(`- ${F}a${F} b\n\n# Title\n`, [[1, 'Title', 3]]);
+    both(`- ${F}a${F} b\n  ${F}\n  code\n  ${F}\n\n# Title\n`, [[1, 'Title', 6]]);
+    // it has ended, and another one begins
+    both(`- ${F}\n  a\n     ${F}\n  ${F}\n  b\n  ${F}\n\n# Title\n`, [[1, 'Title', 8]]);
+    both(`<details>\n\n- ${F}js\n  a\n  ${F}\n\n# Title\n\n</details>\n\n## Next\n`, [[1, 'Title', 7], [2, 'Next', 11]]);
+    both(`<div>\n- ${F}js\n</div>\n\n# Title\n`, [[1, 'Title', 5]]);
+    const count = (text: string): number => segmentAll(createDoc(text).lines).length;
+    expect(count(`<div>\n- ${F}js\n  </div>\n\ntext\n`)).toBe(2);   // (raw HTML, up to the empty line)
+    expect(count(`<details>\n\n<!-- c -->\n- ${F}js\n  a\n  ${F}\n\n</details>\n\ntext\n`)).toBe(2);
+    expect(count(`<details>\n\ntext\n<p>\n- ${F}js\n  </details>\n\ntext\n`)).toBe(2);
+    expect(count(`text\n2. ${F}js\n   a\n\n   b\n`)).toBe(2);   // (no list: it cannot interrupt the paragraph)
+  });
+
+  it('an empty first line changes nothing in what follows', () => {
+    both('\nTitle\n=====\n', [[1, 'Title', 2]]);
+    both('\n# Title\n', [[1, 'Title', 2]]);
+    both('\n\n\nTitle\n-----\n', [[2, 'Title', 4]]);
+    both('  \n<div align="center">\n\n# Title\n\n</div>\n\n## Next\n', [[1, 'Title', 4], [2, 'Next', 8]]);
+    expect(segmentAll(['', '| a |', '| - |']).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 1, BlockKind.Prose], [1, 2, BlockKind.Table]]);
+    expect(segmentAll(['', '', '# T']).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 2, BlockKind.Prose], [2, 1, BlockKind.Heading]]);
+    expect(segmentAll(['', '', '']).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 3, BlockKind.Prose]]);
+    // it is in the block of a paragraph below it (editing in the preview counts on that: CONTRACT §11, U14)
+    expect(segmentAll(['', 'text', 'more', '', 'text']).map((b) => [b.start, b.count])).toEqual([[0, 4], [4, 1]]);
+    expect(segmentAll([]).length).toBe(0);
+  });
+
+  it('lines of dashes that are no underline: in code, below a table, a quote, a tag or a definition', () => {
+    both(`# Top\n\nExample:\n${F}yaml\n---\ntitle: x\n---\n${F}\n\n## Next\n`, [[1, 'Top', 1], [2, 'Next', 10]]);
+    both(`Example:\n${F}\na\n\n---\n${F}\nTitle\n=====\n`, [[1, 'Title', 7]]);
+    both('text\n> quote\n---\n', []);
+    both('text\n| a | b |\n|---|---|\n| 1 | 2 |\n---\n', []);
+    both('text\n<div>\n---\n</div>\n', []);
+    both('[x]: https://e.com\n===\n', []);
+    both('[x]: https://e.com\nTitle\n===\n', [[1, 'Title', 2]]);
+    both('text\n***\nTitle\n---\n', [[2, 'Title', 3]]);
+    both('text\n> # Quoted\n---\n', []);
+    both('first\n   second\n======\n', [[1, 'first second', 1]]);
+    const refs = {}, lines = ['[x]: https://e.com', 'Title', '==='];
+    updateOutline(createOutlineState(), buildBlocks(lines, () => 1), lines, refs);
+    expect(refs).toEqual({});   // (looking for headings defines nothing)
+  });
+
+  it('a heading underlined right below code is one', () => {
+    both(`${F}\ncode\n---\n${F}\nTitle\n=====\n`, [[1, 'Title', 5]]);
+    both('    code\nTitle\n-----\n', [[2, 'Title', 2]]);
+    expect(outline('$$\nx\n$$\nTitle\n=====\n')).toEqual([[1, 'Title', 4]]);
+  });
+
+  it('a list that cannot interrupt a paragraph does not end a block below one', () => {
+    both('# Head\ntext\n3. three\n', [[1, 'Head', 1]]);
+    both(`${F}\ncode\n${F}\ntext\n10. ten\n`, []);
+    both('# Head\n3. three\n\n4. four\n', [[1, 'Head', 1]]);
+    both(`text\n${F}\ncode\n${F}\n2. two\n\n3. three\n`, []);
+    both('text\n<!-- c -->\n2. two\n\n3. three\n', []);
+    both('# Head\n    code\n2. two\n\n3. three\n', [[1, 'Head', 1]]);
+    both('# Head\n===\n2. two\n\n3. three\n', [[1, 'Head', 1]]);
+    both('<b>x</b> text\n2. two\n\n3. three\n', []);
+    both('> # Quoted\ntext\n2. two\n\n3. three\n', []);
+    both('>\ntext\n2. two\n\n3. three\n', []);
+    both('\n=====\n2. two\n\n3. three\n', []);
+  });
+
+  it('a long line of comments that are left open, behind one that is not, is read at once', () => {
+    const t = performance.now();
+    segmentAll([`<!-- a -->${'<!--'.repeat(100_000)}`, 'text']);
+    expect(performance.now() - t).toBeLessThan(5000);   // (a search from each one took half a minute)
+  });
+
+  it('a line `- | -` begins a list, and `-` alone is an underline: neither makes a table', () => {
+    both('a | b\n- | -\n1 | 2\n', []);
+    both('a |\n-\n', [[2, 'a |', 1]]);
+    both('# Head\na |\n-\n', [[1, 'Head', 1], [2, 'a |', 2]]);
+    for (const line of ['- |', '  - |']) expect(segmentAll(['', 'a |', line]).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 2, BlockKind.Prose], [2, 1, BlockKind.List]]);
+    both('text\n    a | b\n--- | ---\n2. two\n\n3. three\n', []);
+    both('a | b\n    --- | ---\n2. two\n\n3. three\n', []);
+    both('|\n|-\n-\n', [[2, '| |-', 1]]);
+    expect(segmentAll(['a | b', '-- | -', '1 | 2']).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 3, BlockKind.Table]]);
+    expect(segmentAll(['a | b', '| - | -', '1 | 2']).map((b) => [b.start, b.count, b.kind])).toEqual([[0, 3, BlockKind.Table]]);
+  });
+
+  it('any list ends a quote, a rule, an underlined heading or a table, and is a block of its own', () => {
+    const own = (above: string, heads: Array<[number, string, number]> = []): void => {
+      const n = above.split('\n').length;
+      both(`${above}\n2. Install:\n\n    ${F}bash\n    # not this\n    ${F}\n\n# Title\n`, [...heads, [1, 'Title', n + 7]]);
+      expect(segmentAll(createDoc(`${above}\n2. Install:\n\n   text\n`).lines).at(-1), above).toEqual({ start: n, count: 4, kind: BlockKind.List });
+      both(`${above}\n2. ${F}bash\n   # not this\n   ${F}\n3. Done\n\n# Title\n`, [...heads, [1, 'Title', n + 6]]);
+    };
+    own('## Step\n> Note', [[2, 'Step', 1]]);
+    own('> Note');
+    own('> Note\nthat goes on');
+    own('## Step\n> **Note**\nthat goes on', [[2, 'Step', 1]]);
+    own('> - item\nthat goes on');
+    own('---\ntitle: x\n---');
+    own('# Setup\n---', [[1, 'Setup', 1]]);
+    own('Setup\n===', [[1, 'Setup', 1]]);
+    own('text\n***');
+    own(`${F}\ncode\n${F}\n> Note`);
+    own('| a | b |\n|---|---|\n| 1 | 2 |');
+    own('| a | b |\n|---|---|\n| 1 | 2 |\na row without a line');
+    own('# Setup\n| a | b |\n|---|---|\n| 1 | 2 |', [[1, 'Setup', 1]]);
+    own('text\n| a | b |\n|---|---|\n| 1 | 2 |');
+    // a quote or a table that has ended is above no list
+    both(`> Note\n${F}\ncode\n${F}\ntext\n2. two\n\n3. three\n`, []);
+    both('> Note\n<!-- c -->\ntext\n2. two\n\n3. three\n', []);
+    both('> Note\n***\ntext\n2. two\n\n3. three\n', []);
+  });
+
+  it('what a tag behind a comment, or behind a <style>, begins in its line stays with it', () => {
+    const first = (text: string): number => segmentAll(createDoc(text).lines)[0].count;
+    const table = '<tr><td>a</td><td>b</td></tr>\n</table>\n';
+    expect(first(`<!-- prettier-ignore --><table>\n${table}\ntext\n`)).toBe(4);
+    expect(first(`<!--\nc\n--><table>\n${table}\ntext\n`)).toBe(6);
+    expect(first(`<!-- c --> <!-- d --> <table>\n${table}\ntext\n`)).toBe(4);
+    const starts = (text: string): number[] => segmentAll(createDoc(text).lines).map((b) => b.start + 1);
+    expect(starts(`text\n<!-- c --><table>\n${table}\n# Title\n`)).toEqual([1, 2, 6]);
+    expect(starts(`- a\n<!-- c --><table>\n${table}\n# Title\n`)).toEqual([1, 2, 6]);
+    expect(starts(`- a\n  <!-- c --><table>\n  ${table}\n# Title\n`)).toEqual([1, 6]);
+    expect(starts('<div>\n\n<!-- c --></div><p>\ntext\n</p>\n\n# Title\n')).toEqual([1, 7]);
+    expect(starts('text\n<!--\nc\n--><p align="center">\n- a\n\ntext\n')).toEqual([1, 7]);
+    expect(first(`text\n<!--\nc\n--><table>\n${table}\n# Title\n`)).toBe(7);
+    expect(first('<!-- logo --><p align="center">\n  <img src="a.png">\n</p>\n\ntext\n')).toBe(4);
+    expect(first('<!-- logo --><a href="x">\n<img src="a.png">\n</a>\n\ntext\n')).toBe(4);
+    expect(first('<!-- c --><td></td><td\n  width="1">\n\ntext\n')).toBe(3);
+    expect(first('<!-- logo --><img\n  src="a.png">\n\ntext\n')).toBe(3);
+    expect(first('<!-- c --></p><p align="center">\ntext\n</p>\n\ntext\n')).toBe(4);
+    // an unclosed container goes on over empty lines, up to its end
+    both('<!-- faq --><details>\n<summary>How?</summary>\n\n# In\n\n</details>\n\n# Out\n', [[1, 'In', 4], [1, 'Out', 8]]);
+    expect(first('<!-- faq --><details>\n<summary>How?</summary>\n\n# In\n\n</details>\n\n# Out\n')).toBe(7);
+    expect(first('<style>a{}</style><div align="center">\n\n# In\n\n</div>\n\n# Out\n')).toBe(6);
+    expect(first('<!-- <div> --><div align="center">\n\n# In\n\n</div>\n\n# Out\n')).toBe(6);
+    expect(first('<!-- c --><div\n  align="center">\n\n# In\n\n</div>\n\n# Out\n')).toBe(7);
+    expect(first('<style>\na{}\n</style>\n<div align="center">\n\n# In\n\n</div>\n')).toBe(3);
+    expect(first('<!-- c --><p>a</p><b>\ntext\n</b>\n\n</p>\n')).toBe(4);
+    // closed, or nothing that can be: the comment is all there is
+    both('<!-- c --><a name="x"></a>\n# Title\n', [[1, 'Title', 2]]);
+    both('<!-- c --><img src="a"><br/></p>\n# Title\n', [[1, 'Title', 2]]);
+    expect(first('<!-- c --><img src="a"><br>\ntext\n')).toBe(1);
+    expect(first('<!-- c --> <!-- <table> -->\ntext\n')).toBe(1);
+    both('<!--\n<table>\n-->\n# Title\n', [[1, 'Title', 4]]);
+    both('text\n<!-- c --><a name="x"></a>\n# Title\n', [[1, 'Title', 3]]);
+    both('text\n<!--\nc\n--><a name="x"></a>\n# Title\n', [[1, 'Title', 5]]);
+    // the heading in such a block is one all the same
+    both('<!-- c --><b>\n# Title\n', [[1, 'Title', 2]]);
+    both('text\n<!-- c --><b>\n# Title\n', [[1, 'Title', 3]]);
+    both('<div>\n\ntext\n<!--\nc\n--><b>\n# Title\n\n</div>\n', [[1, 'Title', 7]]);
+  });
+
+  it('raw HTML goes on behind the end tag of a container, up to the empty line, and ends with the list item it is in', () => {
+    both('<details>\n<summary>s</summary>\n\n- a\n- b\n</details>\n## Not this\n\n# Title\n', [[1, 'Title', 9]]);
+    both('<details>\n<summary>s</summary>\n\n- a\n</details>\n<!-- c -->\n## Not this\n\n# Title\n', [[1, 'Title', 9]]);
+    both('<details>\n<summary>s</summary>\n\ntext</details>\n# Title\n', [[1, 'Title', 5]]);
+    both('<details>\n<summary>s</summary>\n\n- a\n  </details>\n# Title\n', [[1, 'Title', 6]]);
+    const starts = (text: string): number[] => segmentAll(createDoc(text).lines).map((b) => b.start + 1);
+    expect(starts('<details>\n\n- a\n  </details>\n# Title\n')).toEqual([1, 5]);
+    for (const gap of ['', '\n']) expect(starts(`<details>\n\n1. Click.${gap}\n   <p>a</p>\n2. ${F}bash\n\n   npm start\n   ${F}\n\n</details>\n\ntext\n`)).toEqual([1, 12 + gap.length]);
+    both(`1. Click.\n   <p align="center"><img src="a.png"></p>\n2. ${F}bash\n   # not this\n\n   npm start\n   ${F}\n3. Done\n\n# Title\n`, [[1, 'Title', 10]]);
+    both(`<details>\n\n1. Click.\n   <p>a</p>\n2. ${F}bash\n   # not this\n\n   npm start\n   ${F}\n\n</details>\n\n# Title\n`, [[1, 'Title', 13]]);
+    both(`<details>\n\n1. Click.\n\n   <p>a</p>\n2. ${F}bash\n   # not this\n\n   npm start\n   ${F}\n\n</details>\n\n# Title\n`, [[1, 'Title', 14]]);
+    both('1. a\n   <div>\n# Title\n', [[1, 'Title', 3]]);
+    both('- a\n1. b\n  <div>\n# not this\n\n# Title\n', [[1, 'Title', 6]]);   // (not in the item: that begins at 3)
+    both('- a\n<div>\n# not this\n</div>\n\n# Title\n', [[1, 'Title', 6]]);
+    both('9. a\n10. b\n   # Title\n', [[1, 'Title', 3]]);
+    both('9. a\n10. b\n\n   # Title\n', [[1, 'Title', 4]]);
+    // the list is over: nothing that is indented belongs to it
+    both(`- ${F}\n  a\ntext\n  # Title\n`, [[1, 'Title', 4]]);
+    for (const line of ['> note', '***', `${F}\ncode\n${F}`, '<!-- c -->']) {
+      both(`- a\n${line}\n  # Title\n`, [[1, 'Title', 2 + line.split('\n').length]]);
+      both(`- a\n${line}\n- b\n  # not this\n`, []);
+    }
+  });
+
+  it('an underlined heading that begins with a tag, or stands behind a list, a quote or a table and a comment', () => {
+    both('<a name="installation"></a>\nInstallation\n------------\ntext\n', [[2, 'Installation', 1]]);
+    both('<img src="logo.png" width="20"> Usage\n=====\n', [[1, 'Usage', 1]]);
+    both('* first\n* second\n<!-- end -->\nTitle\n-----\n', [[2, 'Title', 4]]);
+    both('> quote\n<!-- end -->\nTitle\n-----\n', [[2, 'Title', 3]]);
+    both('| a |\n| - |\n| 1 |\n<!-- end -->\nTitle\n-----\n', [[2, 'Title', 5]]);
+    // rules, and the headings in an item or a quote, are no entries
+    both('- a\n---\n', []);
+    both('- Title\n  ---\n', []);
+    both('> Title\n> ---\n', []);
+    both('<div>\nTitle\n---\n</div>\n', []);
   });
 });
 

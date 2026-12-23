@@ -6,8 +6,10 @@
 // Through the app (window.__mdr.loadText), switch OFF, candidate = the tree's dev server (MDR_PORT), baseline = the released
 // 0.2.0 dist under vite preview (MDR_BASE_PORT, opened with ?perf=1). Per document: page errors; the blocks around it
 // mount; an error block (.md-error) is well formed (DIV > P + PRE, text only); nothing executable in the preview
-// (script, iframe, object, embed, on* attributes, javascript: URLs, the planted MARKUP text as markup, window.__pwned);
-// and every block that is not an error block is byte-identical (innerHTML) to the baseline's when the baseline mounted it.
+// (script, iframe, object, embed, on* attributes, javascript: URLs, window.__pwned; until 0.3.2, whose error block showed
+// the block's HTML as text, the planted <b>MARKUP</b> as markup too: since 0.3.3 it is bold text, CONTRACT §12.14 (g));
+// and every block that is not an error block, here or in the baseline, is byte-identical (innerHTML) to the baseline's when
+// the baseline mounted it.
 //   MDR_PORT=5465 MDR_BASE_PORT=5475 node bench/verify/r7-c7-san.mjs [off|on]
 // "on": switch ON in the candidate only: a click on every block whose text holds "<?" or an error block; a session that
 // starts on an error block, a source change from click + Escape, or a page error is BAD.
@@ -68,7 +70,18 @@ const MIDS = [
   ['deep-nest', '<div>'.repeat(300) + '<?form>' + '</div>'.repeat(300)],
   ['escaped-entity', 'a &lt;?form ?&gt; b'],
   ['escaped-bs', 'a \\<?form ?> b'],
+  // a written-out `<` and a letter beside an instruction or a comment (CONTRACT §12.14 (g)): up to 0.3.2 the comment took
+  // the whole paragraph, heading or cell with it
+  ['lt-pi', 'Vec\\<T> <?form ?> list'],
+  ['lt-comment', 'Vec\\<T> <!-- note --> list'],
+  ['lt-typed', 'if a <b <!-- note --> then'],
+  ['lt-heading', '# Title \\<T> <!-- x -->'],
+  ['lt-cell', '| a | b |\n|---|---|\n| Map\\<K> <!-- n --> v | c |'],
+  ['lt-attribute', '<span title="call <?form a?> here">s</span> <?form ?> \\<T>'],
 ];
+/** What the middle block of these shows (white space joined). Up to 0.3.2 a comment that is never closed took the rest of the
+ *  document with it (CONTRACT §12.14 (n)). */
+const MIDDLE = { 'comment-unclosed': 'after para', 'lt-pi': 'Vec<T> list', 'lt-comment': 'Vec<T> list', 'lt-typed': 'if a <b then', 'lt-heading': 'Title <T>', 'lt-cell': 'a b Map<K> v c', 'lt-attribute': 's <T>' };
 // [name, document] — the middle Markdown between two ordinary paragraphs, plus documents of their own shape
 const DOCS = MIDS.map(([n, m]) => [n, `before para\n\n${m}\n\nafter para\n`]);
 DOCS.push(['pi-doc-start', '<p><?form></p>\n\nafter para\n']);
@@ -118,13 +131,17 @@ const snapshot = (page) => page.evaluate(() => {
       if (/^on/i.test(a.name)) bad.push(el.tagName + '@' + a.name);
       if (/^\s*javascript:/i.test(a.value)) bad.push(el.tagName + '@' + a.name + '=js');
     }
-    if (el.tagName === 'B' && el.textContent === 'MARKUP') bad.push('MARKUP');
+    if (el.tagName === 'B' && el.textContent === 'MARKUP' && el.closest('.md-error')) bad.push('MARKUP');
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_PROCESSING_INSTRUCTION);
   if (walker.nextNode()) bad.push('PI node in the DOM');
   if (window.__pwned !== undefined) bad.push('pwned ' + window.__pwned);
   return { blocks, bad };
 });
+
+/** Documents whose first block is something else by Markdown's own rules (0.2.0 shows the same): the paragraph with the
+ *  footnote's or the reference's mark. */
+const AROUND = { 'pi-footnote': ['before para[^1]', 'after para'], 'pi-ref-title': ['before para x', 'after para'] };
 
 async function partOff(browser) {
   const cand = await openPage(browser, PORT, false);
@@ -141,17 +158,21 @@ async function partOff(browser) {
       const why = [];
       if (errs.length) why.push('page errors ' + JSON.stringify(errs.slice(0, 2)));
       if (c.bad.length) why.push('in DOM: ' + c.bad.join(','));
-      if (/^before para/.test(doc) && c.blocks[0]?.text !== 'before para') why.push('first block ' + JSON.stringify(c.blocks[0]?.text));
-      if (/after para\n$/.test(doc) && c.blocks[c.blocks.length - 1]?.text !== 'after para') why.push('last block ' + JSON.stringify(c.blocks[c.blocks.length - 1]?.text));
+      const [first, last] = AROUND[name] ?? ['before para', 'after para'];
+      if (/^before para/.test(doc) && c.blocks[0]?.text !== first) why.push('first block ' + JSON.stringify(c.blocks[0]?.text));
+      if (/after para\n$/.test(doc) && c.blocks[c.blocks.length - 1]?.text !== last) why.push('last block ' + JSON.stringify(c.blocks[c.blocks.length - 1]?.text));
       if (c.blocks.some((x) => x.pending)) why.push('a block still pending');
       if (c.blocks.some((x) => x.err && !x.wellFormed)) why.push('error block not well formed');
       const nErr = c.blocks.filter((x) => x.err).length;
+      const mid = MIDDLE[name], midText = (c.blocks[1]?.text ?? '').replace(/\s+/g, ' ').trim();
+      if (mid !== undefined && midText !== mid) why.push(`the middle block shows ${JSON.stringify(midText)}, not ${JSON.stringify(mid)}`);
+      if (name === 'lt-attribute' && !c.blocks[1]?.html.includes('call &lt;?form a?&gt; here') && !c.blocks[1]?.html.includes('call <?form a?> here')) why.push('the attribute is not as written: ' + c.blocks[1]?.html);
       if (b) {
         if (b.blocks.length !== c.blocks.length) why.push(`block count ${c.blocks.length} vs baseline ${b.blocks.length}`);
         else for (let i = 0; i < c.blocks.length; i++) {
-          if (c.blocks[i].err) continue;
+          if (c.blocks[i].err || (i === 1 && mid !== undefined)) continue;
           if (bErrs.length && b.blocks[i].text === '' && b.blocks[i].html === '') continue;   // (the baseline left it empty)
-          if (c.blocks[i].html !== b.blocks[i].html) why.push(`block ${i} differs from the baseline: ${JSON.stringify(c.blocks[i].html.slice(0, 80))} vs ${JSON.stringify(b.blocks[i].html.slice(0, 80))}`);
+          if (!b.blocks[i].err && c.blocks[i].html !== b.blocks[i].html) why.push(`block ${i} differs from the baseline: ${JSON.stringify(c.blocks[i].html.slice(0, 80))} vs ${JSON.stringify(b.blocks[i].html.slice(0, 80))}`);
         }
         if (nErr > 0 && bErrs.length === 0) why.push(`error block(s) ${nErr} although the baseline threw nothing`);
         if (nErr === 0 && bErrs.length > 0) why.push(`baseline threw ${bErrs.length} but no error block`);

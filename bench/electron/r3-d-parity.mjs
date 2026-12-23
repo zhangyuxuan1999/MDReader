@@ -32,7 +32,8 @@
 // HKSCS rows): the tree must not refuse a save the fixture makes; different bytes for the typed
 // characters (WHATWG vs 0.1.0 spelling) are counted, not failed.
 // Every 40th input also goes through the real readFileInfo / writeFileAtomic of both (temp files).
-// Every child process (generation, each chunk, each runtime) is bounded to 100 s. Global timeout 20 min.
+// Every child process (generation, each chunk, each runtime) is bounded to 100 s (R3D_CHILD_MS on a busy machine).
+// Global timeout 20 min.
 // Exit 0 when both runtimes show 0 reading differences and 0 failing saves.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -44,7 +45,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const TREE = process.env.R3D_TREE ? path.resolve(process.env.R3D_TREE) : path.join(ROOT, 'electron/fileIO.mjs');
 const FIXTURE = path.join(ROOT, 'test/fixtures/fileIO-0.1.0.mjs');
 const ELECTRON = path.join(ROOT, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
-const CHILD_MS = 100_000;
+const CHILD_MS = Number(process.env.R3D_CHILD_MS || 100_000);
 const CHUNK_INPUTS = 6000;
 const CHUNK_BYTES = 8 << 20;
 const SELF = fileURLToPath(import.meta.url);

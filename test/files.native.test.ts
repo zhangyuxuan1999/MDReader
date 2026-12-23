@@ -296,6 +296,23 @@ describe('createNativeFileService', () => {
     expect(await svc.fromDrop(dropOf(png))).toBeNull();
     expect(await svc.fromDrop(dropOf(png, md))).toMatchObject({ name: 'ok.md' });
   });
+
+  it('fromDrop takes the file, not a folder that is named like one; a folder alone gets the shell\'s reason', async () => {
+    const svc = createNativeFileService(n);
+    const folder = new File([], 'x.md');
+    const md = new File(['# A'], 'a.md');
+    n.paths.set(folder, '/docs/x.md').set(md, '/docs/a.md');
+    const drop = (...fs: File[]) => ({
+      files: fs,
+      items: fs.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f, webkitGetAsEntry: () => ({ isDirectory: f === folder }) })),
+    } as unknown as DataTransfer);
+    const read = vi.spyOn(n, 'readFile');
+    expect(await svc.fromDrop(drop(folder, md))).toMatchObject({ path: '/docs/a.md', source: 'native' });
+    expect(read.mock.calls).toEqual([['/docs/a.md']]);
+    n.fail = err('EISDIR', '这是一个文件夹，不是文件');
+    await expect(svc.fromDrop(drop(folder))).rejects.toMatchObject({ message: '这是一个文件夹，不是文件' });
+    expect(read).toHaveBeenLastCalledWith('/docs/x.md');
+  });
 });
 
 describe('createFileService backend choice', () => {

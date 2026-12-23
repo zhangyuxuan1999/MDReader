@@ -6,6 +6,7 @@
 //   raw-overlay         a raw checkbox inside a task item, absolute over the page; click on a paragraph
 //   label-two           a visible label wrapping two tasks; click on the label's words
 //   tab-hidden          Tab from the last visible box into the overlay's hidden box, then Space
+//                       (since 0.3.3 that changes nothing, CONTRACT §12.14 (c); up to 0.3.2 it ticked the hidden task)
 // Per case: lines of the source that changed, the toasts, the editor's focus and what typing did.
 //   MDR_PORT=5485 MDR_BASE_PORT=5495 MDR_CAND_PERF=1 node bench/verify/v5-offp-j13.mjs [case ...]
 // Global timeout 110 s. Writes nothing into the tree.
@@ -21,7 +22,8 @@ const CASES = {
   'overlay-fixed': { doc: `Intro paragraph.\n\n- <label style="${FIX}">x\n  - [ ] fixed hidden task\n\nlast line\n`, act: 'editor' },
   'raw-overlay': { doc: `Intro paragraph you click to read.\n\n- [ ] a task <input type="checkbox" style="${OVER}">\n\nlast line\n`, act: 'para' },
   'label-two': { doc: '- <label>Click these words\n  - [ ] first wrapped\n  - [ ] second wrapped\n  </label>\n\nend\n', act: 'labeltext' },
-  'tab-hidden': { doc: `- [ ] visible task one\n\n- <label style="${OVER}">x\n  - [ ] hidden task\n\nlast line\n`, act: 'tab' },
+  // (a paragraph between the two lists: without it they are one list, the label's item is loose, and nothing is hidden)
+  'tab-hidden': { doc: `- [ ] visible task one\n\nbetween\n\n- <label style="${OVER}">x\n  - [ ] hidden task\n\nlast line\n`, act: 'tab' },
 };
 const [C, B] = await Promise.all([openPage('cand'), openPage('base')]);
 try {
