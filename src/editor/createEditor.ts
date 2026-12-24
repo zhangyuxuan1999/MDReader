@@ -4,14 +4,14 @@
 import { Compartment, EditorState, MapMode, type ChangeSet, type StateEffect, type Text } from '@codemirror/state';
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type ViewUpdate } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { closeBrackets } from '@codemirror/autocomplete';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { languages } from '@codemirror/language-data';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import type { CreateEditor, EditorApi, Line, SourceEdit, TextChange } from '../shared/types';
 import { flattenChanges } from './changes';
 import { cmTheme, mdHighlightStyle } from './cmTheme';
+import { codeColours, fenceLanguage } from './codeColours';
 import { registerEditorCommands, taskToggleChange } from './commands';
 import { commandKeymap, keymapSignature, structuralKeymap } from './keymap';
 import { peerLineExtension, setPeerLine as dispatchPeerLine } from './peerLine';
@@ -72,7 +72,21 @@ export function languageTierFor(chars: number, longestLine = 0): LanguageTier {
 
 // addKeymap:false — the markdown package would otherwise install its own Prec.high Enter/Backspace
 // bindings ahead of structuralKeymap, so our Backspace-after-marker handling could never run.
-const fullLanguage = markdown({ base: markdownLanguage, codeLanguages: languages, addKeymap: false });
+const fullLanguage = markdown({
+  base: markdownLanguage,
+  codeLanguages: fenceLanguage,
+  // The first go of the parser ends at character 3,000. When its time is up just as the code there is read, @lezer/common says
+  // that the whole document is, and the rest of a last fence would never get its colours. So: no further than where it stopped.
+  extensions: {
+    wrap: (parse) => ({
+      advance: () => parse.advance(),
+      stopAt: (pos) => parse.stopAt(pos),
+      get stoppedAt() { return parse.stoppedAt; },
+      get parsedPos() { return Math.min(parse.parsedPos, parse.stoppedAt ?? Infinity); },
+    }),
+  },
+  addKeymap: false,
+});
 const markdownOnly = markdown({ base: markdownLanguage, addKeymap: false });
 const languageExtension = (tier: LanguageTier) => (tier === 'full' ? fullLanguage : tier === 'markdown' ? markdownOnly : []);
 
@@ -272,7 +286,7 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
     closeBrackets(),
     EditorState.allowMultipleSelections.of(true),
     syntaxHighlighting(mdHighlightStyle),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    codeColours,
     search({ top: true }),
     highlightSelectionMatches(),
     EditorState.tabSize.of(2),

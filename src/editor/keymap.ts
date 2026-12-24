@@ -4,7 +4,7 @@
 import { countColumn, EditorSelection, EditorState, Text, type Extension, type StateCommand } from '@codemirror/state';
 import type { KeyBinding } from '@codemirror/view';
 import { insertNewlineAndIndent } from '@codemirror/commands';
-import { ensureSyntaxTree, language, syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, indentService, language, syntaxTree } from '@codemirror/language';
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import type { CommandRegistry } from '../shared/types';
 import { markerDeleteStart, quotedText } from './commands';
@@ -114,7 +114,7 @@ function newLineIn(state: EditorState, code: NestedCode): (from: number, to: num
   }
   const out = state.changes(around), back = out.invertedDesc;
   const alone = (lang: Extension): EditorState => EditorState.create({ doc: Text.of(texts), extensions: [lang, EditorState.tabSize.of(state.tabSize)] });
-  let own = alone(state.facet(language) ?? []);
+  let own = alone([state.facet(language) ?? [], state.facet(indentService).map((f) => indentService.of(f))]);
   // Too much code for that: the indent of the line above is repeated. (From half a tree the language would answer for some line far above.)
   if (!ensureSyntaxTree(own, own.doc.length, 50)) own = alone([]);
 

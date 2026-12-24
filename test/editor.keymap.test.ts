@@ -620,7 +620,7 @@ describe('Enter in code that begins right behind a list marker', () => {
   });
 
   it('also in a language whose own indent counts from column 0, and what a language adds stays', async () => {
-    await load('Ruby', 'Swift', 'JavaScript');
+    await load('Ruby', 'Swift', 'JSX');
     expect(after(`1. ${F}ruby\n   puts 1|`)).toBe(`1. ${F}ruby\n   puts 1\n   |`);
     expect(after(`- ${F}swift\n  let a = 1|\n  let b = 2\n  ${F}`)).toBe(`- ${F}swift\n  let a = 1\n  |\n  let b = 2\n  ${F}`);
     expect(after(`- ${F}js\n  if (a) {|}`)).toBe(`- ${F}js\n  if (a) {\n    |\n  }`);
@@ -883,7 +883,7 @@ describe('Enter in code in a quote, or behind a fence on a line of its own in an
   });
 
   it('what the language of the code adds is counted from the code', async () => {
-    await load('Ruby', 'JavaScript', 'Python');
+    await load('Ruby', 'JSX', 'Python');
     for (const [before, start] of [['> ', '> '], ['> - ', '>   '], ['- > ', '  > '], ['- ', '  '], ['1. a\n   ', '   ']]) {
       expect(after(`${before}${F}js\n${start}if (a) {|}`)).toBe(`${before}${F}js\n${start}if (a) {\n${start}  |\n${start}}`);
       expect(after(`${before}${F}python\n${start}def f():|`)).toBe(`${before}${F}python\n${start}def f():\n${start}  |`);

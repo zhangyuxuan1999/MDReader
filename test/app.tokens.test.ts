@@ -38,18 +38,21 @@ const AA = 4.5;
 
 describe('tokens.css contrast', () => {
   for (const [theme, selector] of [['light', ':root'], ['dark', ':root[data-theme="dark"]']] as const) {
-    it(`[${theme}] syntax colours on --mdr-code-bg reach WCAG AA`, () => {
-      const t = block(selector);
-      const bg = t['--mdr-code-bg'];
-      expect(bg).toBeTruthy();
-      // Comment was the worst (2.77:1 in light); meta / string / number / attr / addition also sat below AA.
-      const names = Object.keys(t).filter((n) => n.startsWith('--hl-')).concat('--mdr-code-fg');
-      expect(names.length).toBeGreaterThan(10);
-      for (const name of names) {
-        const ratio = contrast(t[name], bg);
-        expect(ratio, `${theme} ${name} ${t[name]} on ${bg} = ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA);
-      }
-    });
+    // In the preview code stands on --mdr-code-bg; in the editor, code with a language stands on --mdr-bg.
+    for (const surface of ['--mdr-code-bg', '--mdr-bg']) {
+      it(`[${theme}] syntax colours on ${surface} reach WCAG AA`, () => {
+        const t = block(selector);
+        const bg = t[surface];
+        expect(bg).toBeTruthy();
+        // Comment was the worst (2.77:1 in light); meta / string / number / attr / addition also sat below AA.
+        const names = Object.keys(t).filter((n) => n.startsWith('--hl-')).concat('--mdr-code-fg');
+        expect(names.length).toBeGreaterThan(10);
+        for (const name of names) {
+          const ratio = contrast(t[name], bg);
+          expect(ratio, `${theme} ${name} ${t[name]} on ${bg} = ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA);
+        }
+      });
+    }
 
     it(`[${theme}] --hl-comment is still visibly muted against the code foreground`, () => {
       const t = block(selector);
