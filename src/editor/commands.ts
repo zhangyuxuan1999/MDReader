@@ -61,6 +61,11 @@ export function listMarkerWidth(text: string): number | null {
   return m ? m[0].length : null;
 }
 
+/** Does a line begin an item or a task (in a quote or not) that has no text yet? (Beside a marker Markdown knows spaces and tabs only.) */
+export function isEmptyItem(text: string): boolean {
+  return /^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?(?:[ \t]\s*)?$/.test(text.slice(quotePrefixLength(text)));
+}
+
 /**
  * When `before` (the text of a line up to the cursor) consists only of a list/task marker, returns the
  * offset within the line from which the marker (and its indentation, but not the blockquote prefix)

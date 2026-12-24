@@ -10,6 +10,7 @@ import { search, searchKeymap, searchPanelOpen } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { createEditor, LANGUAGE_TIER_MARKDOWN_MAX } from '../src/editor/createEditor';
 import { commandKeymap, dedentListItem, deleteListMarkerBackward, indentListItem, keymapSignature, newlineInItemCode } from '../src/editor/keymap';
+import { leaveListItem } from '../src/editor/listMove';
 import { createBus } from '../src/shared/bus';
 import { createFakeRegistry, installLayoutStubs } from './editor.helpers';
 
@@ -35,14 +36,15 @@ function open(text: string): EditorView {
   view.dispatch({ selection: EditorSelection.create(parts.slice(0, -1).map((p) => EditorSelection.cursor(at += p.length))) });
   return view;
 }
-function press(view: EditorView, key: 'Enter' | 'Tab' | 'Shift-Tab'): void {
+type Key = 'Enter' | 'Tab' | 'Shift-Tab' | 'Backspace';
+function press(view: EditorView, key: Key): void {
   forceParsing(view, view.state.doc.length, 5000);   // (a loaded machine: the parser has 20 ms per change)
   expect(runScopeHandlers(view, new KeyboardEvent('keydown', { key: key.replace('Shift-', ''), shiftKey: key === 'Shift-Tab' }), 'editor')).toBe(true);
 }
 const enter = (view: EditorView): void => press(view, 'Enter');
 const read = (view: EditorView): string =>
   view.state.selection.ranges.reduceRight((text, r) => `${text.slice(0, r.head)}|${text.slice(r.head)}`, view.state.doc.toString());
-function after(text: string, key: 'Enter' | 'Tab' | 'Shift-Tab' = 'Enter'): string {
+function after(text: string, key: Key = 'Enter'): string {
   const view = open(text);
   press(view, key);
   return read(view);
@@ -51,12 +53,16 @@ function after(text: string, key: 'Enter' | 'Tab' | 'Shift-Tab' = 'Enter'): stri
 function typed(start: string, ...keys: string[]): string {
   const view = open(start);
   for (const k of keys) {
-    if (k === 'Enter' || k === 'Tab' || k === 'Shift-Tab') press(view, k);
+    if (k === 'Enter' || k === 'Tab' || k === 'Shift-Tab' || k === 'Backspace') press(view, k);
     else view.dispatch(view.state.replaceSelection(k));
   }
   return read(view);
 }
 const load = (...names: string[]) => Promise.all(names.map((n) => languages.find((l) => l.name === n)!.load()));
+/** The lists of a text as the preview's parser reads them: `1. a\n   1. b` → "[a [b]]". */
+const lists = (text: string): string =>
+  new MarkdownIt().parse(text, {}).map((t) => (/_list_open$/.test(t.type) ? ' [' : /_list_close$/.test(t.type) ? ']' : t.type === 'inline' ? ` ${t.content.replace(/\n/g, '⏎')}` : ''))
+    .join('').replace(/\[ /g, '[').trim();
 
 describe('commandKeymap', () => {
   it('creates one binding per editor-scope command with a shortcut, running through the registry', () => {
@@ -149,11 +155,6 @@ describe('Tab inside quoted lists', () => {
 // CONTRACT §12.14 (p). Up to 0.3.3 Tab left the number as it was: `1. a`, Enter, Tab, `b` gave "   2. b", and since only a list that
 // begins with 1 can stand right below text, the preview drew one paragraph, "a 2. b".
 describe('Tab and Shift-Tab on numbered items', () => {
-  /** The lists of a text as the preview's parser reads them: `1. a\n   1. b` → "[a [b]]". */
-  const lists = (text: string): string =>
-    new MarkdownIt().parse(text, {}).map((t) => (/_list_open$/.test(t.type) ? ' [' : /_list_close$/.test(t.type) ? ']' : t.type === 'inline' ? ` ${t.content.replace(/\n/g, '⏎')}` : ''))
-      .join('').replace(/\[ /g, '[').trim();
-
   it('typed line by line, the preview has the lists that the keys made', () => {
     const text = typed('|', '1. a', 'Enter', 'Tab', 'b', 'Enter', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Shift-Tab', 'e', 'Enter', 'Shift-Tab', 'f', 'Enter', 'g');
     expect(text).toBe('1. a\n   1. b\n   2. c\n      1. d\n   3. e\n2. f\n3. g|');
@@ -182,6 +183,9 @@ describe('Tab and Shift-Tab on numbered items', () => {
     ['1. a\n   1. b\n   2. c|\n   3. d\n2. e', '1. a\n   1. b\n      1. c|\n   2. d\n2. e'],
     ['- a\n  1. b\n  2. c|\n  3. d', '- a\n  1. b\n     1. c|\n  2. d'],
     ['- a\n1. b|\n2. c', '- a\n  1. b|\n1. c'],
+    // right below the text of an item that it is not in, a list can begin with any number; a list of its own begins with 1 all the same
+    ['- a\n2. b|', '- a\n  1. b|'], ['1. a\n- b\n2. c|\n3. d', '1. a\n- b\n  1. c|\n2. d'], ['- a\n\n5. b|', '- a\n\n  1. b|'], ['- a\n1. b|\n5. c|\n9. d|', '- a\n  1. b|\n  2. c|\n  3. d|'],
+    ['1. a\n2. b|\n\n   ---\n3. c|\n4. d', '1. a\n   1. b|\n\n   ---\n   1. c|\n2. d'],
     // what is in it and not selected keeps its level, so items follow it in the same list; its own text goes along
     ['1. a\n2. b|\n   1. c\n   2. d\n3. e', '1. a\n   1. b|\n   2. c\n   3. d\n2. e'],
     ['1. a\n2. b|\n   more\n\n   text\n3. c', '1. a\n   1. b|\n      more\n\n   text\n2. c'],
@@ -195,7 +199,7 @@ describe('Tab and Shift-Tab on numbered items', () => {
     ['1. a\n2. b|\n\n       x\n         y\n3. c', '1. a\n   1. b|\n\n          x\n            y\n2. c'],
     // indents that are not all the same
     ['- a\n   1. b\n  2. c|', '- a\n   1. b\n      1. c|'],
-    ['1. a|\n      1. b', '   1. a|\n      1. b'],
+    ['1. a|\n      1. b', '   1. a|\n         1. b'],
     ['> 10. a\n> 11. b|\n>        1. c', '> 10. a\n>     1. b|\n>       2. c'],
     ['1.  a\n2. b|\n\n      ```\n   x\n      ```', '1.  a\n    1. b|\n\n      ```\n    x\n      ```'],
     ['1. a\n 2. b|\n 3. c', '1. a\n   1. b|\n 2. c'],
@@ -238,6 +242,9 @@ describe('Tab and Shift-Tab on numbered items', () => {
     ['1. a\n   1. x|\n      1. y\n   2. z', '1. a\n2. x|\n      1. y\n   2. z'], ['1. a\n   1. x|\n      1. y\n      2. z', '1. a\n2. x|\n      1. y\n      2. z'],
     ['1. a\n   1. x|\n      more\n\n      text\n   2. y', '1. a\n2. x|\n   more\n\n      text\n   1. y'],
     ['1. a\n   1. b|\n\n          x\n2. c', '1. a\n2. b|\n\n       x\n3. c'], ['1. a|\n\n       x', '1. a|\n\n       x'],   // (code)
+    // … where a list of theirs begins with 1; one that was a list of its own begins as it did, but for right below a text
+    ['1. a\n   1. b|\n   5. c\n   9. d', '1. a\n2. b|\n   1. c\n   2. d'], ['- a\n\n  5. b|\n\n  6. c\n\n  9. d', '- a\n\n1. b|\n\n   1. c\n\n   2. d'],
+    ['1. a\n   1) b\n\n      99. c|\n\n      100. d', '1. a\n   1) b\n\n   2) c|\n\n      1. d'], ['> - a\n>   - b|\n>\n>   5. c', '> - a\n> - b|\n>\n>   5. c'],
     // deeper levels, and out of a bullet
     ['1. a\n   1. b\n      1. c|\n   2. d', '1. a\n   1. b\n   2. c|\n   3. d'],
     ['- a\n  1. b|', '- a\n1. b|'],
@@ -355,23 +362,200 @@ describe('Tab and Shift-Tab on numbered items', () => {
     expect(after(`${big}1. a\n2. b|\n3. c`, 'Tab').slice(big.length)).toBe('1. a\n  2. b|\n3. c');
   });
 
-  it('bullets, tasks, and lines that begin no item are moved as before', async () => {
+  it('lines that begin no item are moved by themselves', async () => {
     await load('Markdown');
     for (const [text, tab, shiftTab] of [
-      ['- a\n- b|\n- c', '- a\n  - b|\n- c', '- a\n- b|\n- c'],
-      ['- a|\n|- b', '  - a|\n|  - b', '- a|\n|- b'],
-      ['- [ ] a\n- [x] b|', '- [ ] a\n  - [x] b|', '- [ ] a\n- [x] b|'],
-      ['1. a\n   - b|\n2. c', '1. a\n        - b|\n2. c', '1. a\n - b|\n2. c'],
-      ['1. a\n   more|\n2. c', '1. a\n     more|\n2. c', '1. a\n more|\n2. c'],
-      ['- a\n2. b|', '- a\n   2. b|', '- a\n2. b|'], ['text\n2. b|', 'text\n  2. b|', 'text\n2. b|'],   // (text to the editor's parser)
-      ['- a\n- b|\n  2. c|', '- a\n  - b|\n       2. c|', '- a\n- b|\n2. c|'],
-      ['1. a\n   ```\n   2. b|\n   ```', '1. a\n   ```\n         2. b|\n   ```', '1. a\n   ```\n2. b|\n   ```'],   // a sample of a list
-      ['1. a\n   ```markdown\n   1. x\n   2. b|\n   ```', '1. a\n   ```markdown\n   1. x\n         2. b|\n   ```', '1. a\n   ```markdown\n   1. x\n2. b|\n   ```'],
-      ['```markdown\n1. x\n2. y|\n```', '```markdown\n1. x\n   2. y|\n```', '```markdown\n1. x\n2. y|\n```'],
+      ['1. a\n   more|\n2. c', '1. a\n     more|\n2. c', '1. a\n more|\n2. c'], ['- a\n  more|', '- a\n    more|', '- a\nmore|'], ['- a\n b|', '- a\n   b|', '- a\nb|'],
+      ['- a\n  2. b|', '- a\n     2. b|', '- a\n2. b|'], ['text\n2. b|', 'text\n  2. b|', 'text\n2. b|'],   // (right below a text a list begins with 1 only)
+      // a sample of a list, by the width of its marker: in and out are the same
+      ['1. a\n   ```\n   2. b|\n   ```', '1. a\n   ```\n      2. b|\n   ```', '1. a\n   ```\n2. b|\n   ```'],
+      ['1. a\n   ```markdown\n   1. x\n   2. b|\n   ```', '1. a\n   ```markdown\n   1. x\n      2. b|\n   ```', '1. a\n   ```markdown\n   1. x\n2. b|\n   ```'],
+      ['- a\n  ```yaml\n  x:\n    - b\n    - c|\n  ```', '- a\n  ```yaml\n  x:\n    - b\n      - c|\n  ```', '- a\n  ```yaml\n  x:\n    - b\n  - c|\n  ```'],
+      ['```markdown\n1. x\n2. y|\n```', '```markdown\n1. x\n   2. y|\n```', '```markdown\n1. x\n2. y|\n```'], ['```\n- x\n- y|\n```', '```\n- x\n  - y|\n```', '```\n- x\n- y|\n```'],
     ]) {
       expect(after(text, 'Tab'), text).toBe(tab);
       expect(after(text, 'Shift-Tab'), text).toBe(shiftTab);
     }
+  });
+});
+
+// CONTRACT §12.14 (p). Up to 0.3.3 Tab moved a bullet or a task by all that stood in front of its text, the indent too: from the third
+// level on it was no item any more, and the preview drew "c - d" in one paragraph.
+describe('Tab and Shift-Tab on bullets and tasks', () => {
+  const MARKERS = ['- ', '* ', '+ ', '- [ ] '], QUOTES = ['', '> ', '> > ', '- > '];
+
+  it('typed line by line, each Tab is one level and each Shift-Tab takes it back, in the text as in the preview', () => {
+    for (const m of MARKERS) {
+      for (const q of QUOTES) {
+        const text = typed('|', `${q}${m}a`, 'Enter', 'Tab', 'b', 'Enter', 'Tab', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Tab', 'e', 'Enter', 'Shift-Tab', 'f', 'Enter', 'Shift-Tab', 'Shift-Tab', 'g', 'Enter', 'Shift-Tab', 'h');
+        const start = q.replace('- >', '  >'), lines = [[0, 'a'], [2, 'b'], [4, 'c'], [6, 'd'], [8, 'e'], [6, 'f'], [2, 'g'], [0, 'h']] as const;
+        expect(text).toBe(`${lines.map(([indent, x], i) => `${i ? start : q}${' '.repeat(indent)}${m}${x}`).join('\n')}|`);
+        const box = m.slice(2).replace(' ', ''), tree = `[${box}a [${box}b [${box}c [${box}d [${box}e] ${box}f]] ${box}g] ${box}h]`;
+        expect(lists(text.replace('|', ''))).toBe(q === '- > ' ? `[${tree}]` : tree);
+      }
+    }
+  });
+
+  it.each([
+    // [before Tab, behind it, what Shift-Tab makes of that where it is not the first again]
+    ['- a\n- b|\n- c', '- a\n  - b|\n- c'], ['- a\n- |', '- a\n  - |'],
+    ['- [ ] a\n- [x] b|', '- [ ] a\n  - [x] b|'],
+    ['- a\n  - b\n  - c|', '- a\n  - b\n    - c|'],
+    ['- a\n  - b\n    - c\n    - d|', '- a\n  - b\n    - c\n      - d|'],
+    ['- a\n  - b\n    - c\n      - d\n      - e|', '- a\n  - b\n    - c\n      - d\n        - e|'],
+    ['* a\n  * b\n    * c\n    * |', '* a\n  * b\n    * c\n      * |'],
+    ['- [ ] a\n  - [ ] b\n    - [x] c\n    - [ ] |', '- [ ] a\n  - [ ] b\n    - [x] c\n      - [ ] |'],
+    ['> - a\n>   - b\n>     - c\n>     - d|', '> - a\n>   - b\n>     - c\n>       - d|'], ['>- a\n>- b|', '>- a\n>   - b|', '>- a\n> - b|'],
+    ['- > - a\n  >   - b\n  >   - c|', '- > - a\n  >   - b\n  >     - c|'],
+    // it goes on in the list that is there
+    ['- a\n  - x\n    - y\n- b|\n- c', '- a\n  - x\n    - y\n  - b|\n- c'],
+    // to the text of the item above, however wide its marker and its own are
+    ['1. a\n- b|', '1. a\n   - b|'], ['10) a\n- [ ] b|', '10) a\n    - [ ] b|'], ['-   a\n- b|', '-   a\n    - b|'], ['- a\n-   b|', '- a\n  -   b|'],
+    ['1. a\n   - b\n   - c|\n2. d', '1. a\n   - b\n     - c|\n2. d'],
+    // its own text goes along; what else is in it and not selected keeps its level
+    ['- a\n- b|\n  more\n\n  text\n- c', '- a\n  - b|\n    more\n\n  text\n- c'],
+    ['- a\n- b|\n  - c\n    - d\n- e', '- a\n  - b|\n  - c\n    - d\n- e'],
+    ['- a\n- b|\nlazy', '- a\n  - b|\nlazy'],
+    // the same for one without a text, however many spaces stand behind its marker
+    ['- a\n- |\n  - c\n- d', '- a\n  - |\n  - c\n- d'], ['- a\n-   |\n  - c', '- a\n  -   |\n  - c'], ['1. a\n2. |\n   - c\n3. d', '1. a\n   1. |\n   - c\n2. d'],
+    ['> - a\n> -|\n>   - c', '> - a\n>   -|\n>   - c'], ['- a\n- |\n  text\n- d', '- a\n  - |\n    text\n- d'], ['- a\n- |\n\n  text', '- a\n  - |\n\n  text'],
+    // an indent with tabs stays one
+    ['- a\n\t- b\n\t- c|', '- a\n\t- b\n\t  - c|'],
+    // typed up to 0.3.3: too far in, but items
+    ['- a\n  - b\n      - c\n      - d|', '- a\n  - b\n      - c\n        - d|'],
+  ])('Tab: %j, and Shift-Tab takes it back', (text, want, back = text) => {
+    const view = open(text);
+    press(view, 'Tab');
+    expect(read(view)).toBe(want);
+    press(view, 'Shift-Tab');
+    expect(read(view)).toBe(back);
+  });
+
+  it.each([
+    // to the marker of the item that it is in, also from too far in
+    ['1. a\n   - b|', '1. a\n- b|'], ['1. a\n   - |', '1. a\n- |'], ['- a\n  - b\n      - c|', '- a\n  - b\n  - c|'], ['- a\n    - b|', '- a\n- b|'], ['- a\n\t- b|', '- a\n- b|'],
+    // those that stood behind it are below it now
+    ['- a\n  - b|\n  - c\n- d', '- a\n- b|\n  - c\n- d'], ['- a\n  - b|\n    more\n    - c', '- a\n- b|\n  more\n    - c'], ['- a\n  - |\n    - c', '- a\n- |\n    - c'],
+    // an item of the outermost list
+    ['  - a|', '- a|'], ['   - a|\n   - b', '- a|\n - b'], ['- a|', '- a|'],
+  ])('Shift-Tab: %j', (text, want) => expect(after(text, 'Shift-Tab')).toBe(want));
+
+  it('with nothing above it to go under an item stays one: one of the outermost list goes in a little, once', () => {
+    for (const text of ['- a\n  - b|', '- a\n  - |', '1. a\n   - b|\n   - c', '  - a|', '   - [ ] a|', '> - a\n>   - b|', 'text\n\n  * a|\n  * b']) expect(after(text, 'Tab')).toBe(text);
+    expect(typed('- a|', 'Tab')).toBe('  - a|');
+    expect(typed('- a|', 'Tab', 'Tab', 'Tab')).toBe('  - a|');
+    expect(typed('- [ ] |', 'Tab', 'Tab', 'a', 'Shift-Tab')).toBe('- [ ] a|');
+  });
+
+  it('an item of another kind right below a text, before it has one of its own', () => {
+    // (to the editor's parser it is a part of the text until then)
+    for (const [first, marker, want] of [['1. a', '- ', '1. a\n   - b|'], ['> 1. a', '- ', '> 1. a\n>    - b|'], ['- a', '1. ', '- a\n  1. b|'], ['* a', '1) ', '* a\n  1) b|']]) {
+      expect(typed('|', first, 'Enter', 'Backspace', marker, 'Tab', 'b')).toBe(want);
+      expect(typed('|', first, 'Enter', 'Backspace', marker, 'Tab', 'Shift-Tab', 'Tab', 'b')).toBe(want);
+    }
+    expect(typed('|', '1. a', 'Enter', 'Backspace', '- ', 'Tab', 'b', 'Enter', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Enter', 'Enter', 'e')).toBe('1. a\n   - b\n   - c\n     - d\n2. e|');
+    expect(after('1. a\n   Title\n   -|\n2. b', 'Tab')).toBe('1. a\n   Title\n   -|\n2. b');
+  });
+
+  it('the numbers around it: a list that it stood in the way of goes on counting, one that it comes into does not begin again', () => {
+    for (const [text, tab] of [
+      ['1. a\n- b|\n2. c\n3. d', '1. a\n   - b|\n2. c\n3. d'], ['1. a\n\n- b|\n\n2. c\n\n3. d', '1. a\n\n   - b|\n\n2. c\n\n3. d'],
+      ['5. a\n- b|\n6. c', '5. a\n   - b|\n6. c'], ['1. a\n   1. x\n   - b|\n   2. y', '1. a\n   1. x\n      - b|\n   2. y'],
+      ['1. a\n- b|\n2. c\n\n3. d', '1. a\n   - b|\n2. c\n\n3. d'],
+      // a list in it that is not selected, whatever it begins with and leaves out
+      ['- a\n- b|\n\n  5. c\n  6. d', '- a\n  - b|\n\n  5. c\n  6. d'], ['- a\n- b|\n\n  5. c\n  9. d\n  9. e', '- a\n  - b|\n\n  5. c\n  9. d\n  9. e'],
+      ['1. a\n2. b|\n\n   5) c\n   6) d', '1. a\n   1. b|\n\n   5) c\n   6) d'],
+      // … also right below code, a heading, a rule, or an item further in
+      [`- a\n- b|\n  1. x\n  2. y\n  ${F}\n  z\n  ${F}\n  3. c\n  4. d`, `- a\n  - b|\n  1. x\n  2. y\n  ${F}\n  z\n  ${F}\n  3. c\n  4. d`],
+      ['1. a\n- b|\n  ### T\n  3. c', '1. a\n   - b|\n   ### T\n   3. c'], ['- a\n- b|\n  ***\n  5. c\n  6. d', '- a\n  - b|\n  ***\n  5. c\n  6. d'], ['- a\n- b|\n  - x\n  5. c', '- a\n  - b|\n  - x\n  5. c'], ['- x\n- > a|\n  5. b\n  6. c', '- x\n  - > a|\n  5. b\n  6. c'],
+    ]) {
+      expect(after(text, 'Tab')).toBe(tab);
+      expect(after(tab, 'Shift-Tab')).toBe(text);
+    }
+    expect(after('1. a\n- b|\n1. c\n2. d', 'Tab')).toBe('1. a\n   - b|\n2. c\n3. d');
+    expect(after('1. a\n- b|\n1) c', 'Tab')).toBe('1. a\n   - b|\n1) c');
+    expect(after('- a\n- b|\n  1. c\n  2. d', 'Tab')).toBe('- a\n  - b|\n  1. c\n  2. d');
+    expect(after('1. a\n   - b|\n1. c\n1. d', 'Shift-Tab')).toBe('1. a\n- b|\n1. c\n1. d');
+    for (const box of ['', '[ ] ']) expect(after(`1. a\n   - ${box}b|\n   5. c\n   6. d`, 'Shift-Tab')).toBe(`1. a\n- ${box}b|\n  1. c\n  2. d`);   // (right below a text a list begins with 1 only)
+    expect(lists('1. a\n- b\n2. c\n3. d')).toBe('[a] [b] [c d]');   // (as the preview has them)
+  });
+
+  it('a line that only looks like an item, with a full-width or a no-break space, is a further line of the text above', () => {
+    // (Markdown counts spaces and tabs only)
+    for (const space of [0x3000, 0xa0].map((code) => String.fromCharCode(code))) {
+      for (const line of [`${space}${space}- x`, `2.${space}x`, `-${space}`]) {
+        expect(after(`1. a\n${line}\n2. b|\n3. c`, 'Tab')).toBe(`1. a\n${line}\n   1. b|\n2. c`);
+        expect(after(`1. a\n${line}\n2. b\n   1. c|\n3. d`, 'Shift-Tab')).toBe(`1. a\n${line}\n2. b\n3. c|\n4. d`);
+        expect(after(`- a\n${line}\n- |`)).toBe(`- a\n${line}\n|`);
+      }
+      expect(after(`- a\n- ${space}[ ] |`)).toBe(`- a\n- ${space}[ ]\n- |`);   // (a text)
+      expect(after(`- a\n- ${space}|`)).toBe('- a\n|');
+      const view = open(`|1. a\n2. b\n-${space}\n3. c`);   // (selected with items it is none, either)
+      view.dispatch({ selection: { anchor: 5, head: view.state.doc.length } });
+      press(view, 'Tab');
+      expect(view.state.doc.toString()).toBe(`1. a\n   1. b\n-${space}\n   2. c`);
+    }
+  });
+
+  it('a bullet between numbered items: what these hold stays where it is when it goes out and in again', () => {
+    // (for the editor's parser `2. c` right below `- b` is a part of that text)
+    for (const text of [
+      '1. a\n   - b|\n2. c\n   - d\n3. e\n   - f', '> 1. a\n>    - b|\n> 2. c\n>    more\n>    - d', `1. a\n   - b|\n2. c\n   ${F}\n   x\n   ${F}\n3. d`, '1. a\n   - b|\n2. c\n\n   text\n\n3. d',
+      '10. a\n    - b|\n11. c\n    - d\n12. e\n\n        code', '1. a\n   - b|\n2.\n   - d\n3. e', '- a\n  1. b|\n-\n  - c\n- d',
+    ]) {
+      const view = open(text);
+      press(view, 'Shift-Tab');
+      expect(read(view)).toBe(text.replace(/\n(> )? *(\S+ b\|)/, '\n$1$2'));
+      press(view, 'Tab');
+      expect(read(view)).toBe(text);
+    }
+  });
+
+  it('the first item of a list goes in and out with all that is in it', () => {
+    for (const text of ['- a|\n  - b\n    - c', '- a|\n    - b\n        - c', '1. a|\n   1. b\n\n   text', '> - [ ] a|\n>   - b', '- a|\n\t- b', `- a|\n\n  ${F}\n  x\n  ${F}\n  - b\n- c\n  - d`]) {
+      const view = open(text);
+      press(view, 'Tab');
+      expect(read(view)).not.toBe(text);
+      expect(lists(read(view).replace('|', ''))).toBe(lists(text.replace('|', '')));
+      press(view, 'Shift-Tab');
+      expect(read(view)).toBe(text);
+    }
+  });
+
+  it('several items: a selection within them, whole lines, several cursors', () => {
+    const from = '- a\n- b\n- c\n  - d\n- e', to = '- a\n  - b\n  - c\n    - d\n- e';
+    const quoted = ['- a\n- b\n  > - c\n  >   - d', '- a\n  - b\n    > - c\n    >   - d'];
+    for (const [text, moved, anchor, head] of [[from, to, 7, 17], [from, to, 17, 7], [from, to, 4, 18], [from, to, 18, 4], [...quoted, 7, 25], [...quoted, 25, 7]] as const) {
+      const view = open(`|${text}`);
+      view.dispatch({ selection: { anchor, head } });
+      press(view, 'Tab');
+      expect(view.state.doc.toString()).toBe(moved);
+      press(view, 'Shift-Tab');
+      expect(view.state.doc.toString()).toBe(text);
+    }
+    expect(after('- a\n- b|\n- c\n- d|\n- e', 'Tab')).toBe('- a\n  - b|\n- c\n  - d|\n- e');
+    expect(after('- a|\n|- b', 'Tab')).toBe('  - a|\n  |- b');   // (a cursor in front of a marker stays in front of it)
+    expect(after('- a\n- b|\n  2. c|', 'Tab')).toBe('- a\n  - b|\n    2. c|');   // (a text to both parsers)
+    expect(after('- a\n- b|\n\nte|xt\n\n1. c\n   mo|re', 'Tab')).toBe('- a\n  - b|\n\n  te|xt\n\n1. c\n     mo|re');
+  });
+
+  it('one step to undo, however fast the next one comes', () => {
+    const view = open('- a\n  - b\n    - c\n    - d|');
+    press(view, 'Tab');
+    press(view, 'Shift-Tab');
+    press(view, 'Shift-Tab');
+    expect(read(view)).toBe('- a\n  - b\n    - c\n  - d|');
+    for (const want of ['- a\n  - b\n    - c\n    - d|', '- a\n  - b\n    - c\n      - d|', '- a\n  - b\n    - c\n    - d|']) {
+      undo(view);
+      expect(read(view)).toBe(want);
+    }
+    redo(view);
+    expect(read(view)).toBe('- a\n  - b\n    - c\n      - d|');
+  });
+
+  it('where the size gate has removed the language, each line goes in and out by 2', () => {
+    const big = 'x\n'.repeat(LANGUAGE_TIER_MARKDOWN_MAX / 2);
+    for (const [key, want] of [['Tab', '- a\n  - b\n    - c|'], ['Shift-Tab', '- a\n  - b\n- c|']] as const) expect(after(`${big}- a\n  - b\n  - c|`, key).slice(big.length)).toBe(want);
   });
 });
 
@@ -513,7 +697,7 @@ describe('Enter in code that begins right behind a list marker', () => {
     await load('Markdown', 'Swift');
     for (const [text, want] of [
       ['- a|', '- a\n- |'], ['- a|b', '- a\n- |b'], ['1. a|\n2. b', '1. a\n2. |\n3. b'], ['- [x] a|', '- [x] a\n- [ ] |'], ['> a|', '> a\n> |'], ['> - a|', '> - a\n> - |'],
-      ['- |', '|'], ['- a\n  - |', '- a\n- |'], ['- a\n- |', '- a\n\n- |'], ['a|', 'a\n|'], ['  a|', '  a\n  |'],
+      ['- |', '|'], ['- a\n  - |', '- a\n- |'], ['a|', 'a\n|'], ['  a|', '  a\n  |'],
       // code that is in no list, or begins in a line of its own
       [`${F}bash|`, `${F}bash\n|`], [`${F}bash\n  a|`, `${F}bash\n  a\n  |`], [`  ${F}swift\n  a|\n  ${F}`, `  ${F}swift\n  a\n|\n  ${F}`], [`- a\n\n  ${F}bash|`, `- a\n\n  ${F}bash\n  |`], [`-\n  ${F}bash|`, `-\n  ${F}bash\n  |`],
       // a list or a quote that is code itself
@@ -524,6 +708,134 @@ describe('Enter in code that begins right behind a list marker', () => {
       // a quote of text, and code that is indented in one
       ['> - a\n>   b|', '> - a\n>   b\n>   |'], ['> - |', '> |'], ['>     a|', '>     a\n> |'],
     ]) expect(after(text), text).toBe(want);
+  });
+});
+
+// CONTRACT §12.14 (p). Up to 0.3.3 the first Enter on an empty second item put an empty line above it, and only the next one left the list.
+describe('Enter on an empty item', () => {
+  it.each([
+    // the second one of a list
+    ['- a\n- |', '- a\n|'], ['* a\n* |', '* a\n|'], ['1. a\n2. |', '1. a\n|'], ['1) a\n2) |', '1) a\n|'], ['9) a\n10)|', '9) a\n|'], ['- [ ] a\n- [ ] |', '- [ ] a\n|'], ['- [x] a\n- [ ] |', '- [x] a\n|'],
+    ['- [ ] a\n- [x] |', '- [ ] a\n|'], ['9. a\n10. |', '9. a\n|'], ['+ a\n+ |', '+ a\n|'], ['-   a\n-   |', '-   a\n|'],
+    ['> - a\n> - |', '> - a\n> |'], ['> 1. a\n> 2. |', '> 1. a\n> |'], ['> - [ ] a\n> - [ ] |', '> - [ ] a\n> |'], ['> > - a\n> > - |', '> > - a\n> > |'], ['- > - a\n  > - |', '- > - a\n  > |'],
+    // of one in an item: it goes on in the outer one
+    ['- a\n  - b\n  - |', '- a\n  - b\n- |'], ['1. a\n   1. b\n   2. |\n2. c', '1. a\n   1. b\n2. |\n3. c'], ['1. a\n   - b\n   - |', '1. a\n   - b\n2. |'], ['- [ ] a\n  - [ ] b\n  - [ ] |', '- [ ] a\n  - [ ] b\n- [ ] |'],
+    ['- [X] a\n  - |', '- [X] a\n- [ ] |'], ['- [ ]\n  - |', '- [ ]\n- |'], ['-  a\n   - |', '-  a\n-  |'], ['-    a\n     - |', '-    a\n-    |'], ['-     a\n  - |', '-     a\n- |'], ['0. a\n   - |', '0. a\n1. |'], ['- - a\n  - b\n  - |', '- - a\n  - b\n- |'], ['10. - > a\n    - b\n      - |', '10. - > a\n    - b\n    - |'],
+    // … with the indent and the space that the outer one has, tabs too, or with a space where that one has none behind its marker
+    ['- a\n\t- b\n\t\t- c\n        - |', '- a\n\t- b\n\t\t- c\n\t- |'], ['1. a\n\t1. b\n\t\t1. c\n        2. |\n\t\t2. d\n\t2. e', '1. a\n\t1. b\n\t\t1. c\n\t2. |\n\t\t1. d\n\t3. e'], ['- a\n  - b\n\t- c\n\t- |', '- a\n  - b\n\t- c\n  - |'],
+    ['-\ta\n\t- |', '-\ta\n-\t|'], ['-\t\ta\n\t- |', '-\t\ta\n-\t|'], ['-\t[x]\ta\n\t-\t[ ]\t|', '-\t[x]\ta\n-\t[ ]\t|'], ['- a\n-\t|', '- a\n|'], ['-\n  - |', '-\n- |'], ['1.\n   - b\n   - |', '1.\n   - b\n2. |'],
+    // … and in a quote with the signs as they stand there
+    ['> - a\n  >   - |', '> - a\n> - |'], ['>- a\n>   - |', '>- a\n>- |'], ['>- - a\n>     - |', '>- - a\n>   - |'], ['>- > - a\n>   >   - |', '>- > - a\n>   > - |'], ['>1.\t- a\n>       - |', '>1.\t- a\n>  \t - |'], ['>>>- >- - a\n>>>   >     - |', '>>>- >- - a\n>>>   >   - |'], ['   > - a\n> - |', '   > - a\n> |'], ['- > > - a\n  > >   - |', '- > > - a\n  > > - |'],
+    // others behind it
+    ['- a\n- |\n- c', '- a\n|\n- c'], ['1. a\n2. |\n3. c\n4. d', '1. a\n|\n2. c\n3. d'], ['- a\n  - b\n  - |\n  - c', '- a\n  - b\n- |\n  - c'],
+    // … whose numbers stay where they do not count up
+    ['1. a\n2. |\n5. c\n3. d', '1. a\n|\n5. c\n3. d'], ['1. a\n1. |\n1. c', '1. a\n|\n1. c'], ['0. |\n1. a', '|\n0. a'], ['1. a\n   1. b\n   2. |\n5. c', '1. a\n   1. b\n2. |\n5. c'], ['1. a\n   - b\n   - |\n1. c', '1. a\n   - b\n2. |\n1. c'],
+    // … they are in the item that goes on then, and count from 1: right below a text no other number begins a list
+    ['1. a\n   1. b\n   2. |\n   3. c\n   4. d\n2. e', '1. a\n   1. b\n2. |\n   1. c\n   2. d\n3. e'], ['1. a\n   1. b\n   2. c\n   3. |\n   4. d', '1. a\n   1. b\n   2. c\n2. |\n   1. d'],
+    ['- a\n  1. b\n  2. |\n  3. c', '- a\n  1. b\n- |\n  1. c'], ['- [ ] a\n  1) b\n  2) |\n  3) c', '- [ ] a\n  1) b\n- [ ] |\n  1) c'], ['> 1. a\n>    1. b\n>    2. |\n>    3. c\n>    4. d', '> 1. a\n>    1. b\n> 2. |\n>    1. c\n>    2. d'],
+    ['1. a\n\n   1. b\n\n   2. |\n\n   3. c', '1. a\n\n   1. b\n\n2. |\n\n   1. c'], ['- a\n  1. b\n  2. |\n  5. c\n  6. d\n  9. e', '- a\n  1. b\n- |\n  1. c\n  2. d\n  9. e'], ['1. a\n   1. b\n   1. |\n   1. c\n   1. d', '1. a\n   1. b\n2. |\n   1. c\n   1. d'],
+    ['1. a\n   1. b\n   - |\n   2. c\n   3. d\n2. e', '1. a\n   1. b\n2. |\n   1. c\n   2. d\n3. e'], ['> - a\n>   1. b\n>   - |\n>   2. c', '> - a\n>   1. b\n> - |\n>   1. c'], ['1. a\n   1. b\n   - |\n   * c\n   2. d', '1. a\n   1. b\n2. |\n   * c\n   2. d'],
+    // … or go on in a list that the empty one has; but not where the quote ends the outer list
+    ['1. a\n   1. b\n   2. |\n      1. c\n   3. d', '1. a\n   1. b\n2. |\n      1. c\n   2. d'], ['- a\n  1. |\n     - x\n  2. c', '- a\n- |\n     - x\n  1. c'], ['1. a\n   1. |\n      1. b\n      2. c\n   2. d\n   3. e', '1. a\n2. |\n      1. b\n      2. c\n   3. d\n   4. e'], ['- a\n  1. b\n  2. |\n     1. c\n\n     text\n  3. d', '- a\n  1. b\n- |\n     1. c\n\n     text\n  1. d'],
+    ['- a\n  > 1. b\n  > 2. |\n  > 3. c', '- a\n  > 1. b\n  > |\n  > 2. c'],
+    // … nor behind an empty line, where any number begins one; and they stay when the outer one is left, too: in front of a text there they are a list still
+    ['> - a\n>   - |\n>\n>   5. c', '> - a\n> - |\n>\n>   5. c'], ['- a\n  1. b\n- |\n  1. c\n  2. d', '- a\n  1. b\n|\n  1. c\n  2. d'], ['1. a\n   1. b\n2. |\n   1. c\n3. d', '1. a\n   1. b\n|\n   1. c\n2. d'],
+    // a task with a number
+    ['1. [ ] a\n2. [ ] |', '1. [ ] a\n|'], ['1. [ ] a\n2. [X] |', '1. [ ] a\n|'], ['- a\n1.\t[ ]\t|', '- a\n|'], ['1. [x] a\n2. [x] |\n3. [ ] c', '1. [x] a\n|\n2. [ ] c'], ['> 1) [ ] a\n>    1) [ ] b\n>    2) [ ]  |\n>    3) [ ] c', '> 1) [ ] a\n>    1) [ ] b\n> 2) |\n>    1) [ ] c'],
+    // … also right below a text in no item: there the box makes an item of it
+    ['a\n1. [ ] |', 'a\n|'], ['> a\n> 1) [x] |\n> 2) [ ] b', '> a\n> |\n> 1) [ ] b'], ['a\n2. [ ] |', 'a\n2. [ ] \n|'],
+    // of another kind than the lists around it, right below a text (for the editor's parser it is a part of that)
+    ['1. a\n- |', '1. a\n|'], ['- a\n1. |', '- a\n|'], ['> - a\n> 1. |', '> - a\n> |'], ['1. a\n- |\n2. c', '1. a\n|\n2. c'], ['1. a\n   - |\n2. c', '1. a\n2. |\n3. c'], ['- [ ] a\n  1. |', '- [ ] a\n- [ ] |'],
+    ['- a\n  - b\n  1. |', '- a\n  - b\n- |'], ['1. a\n   b\n   - |', '1. a\n   b\n2. |'], ['> 1. a\n>    - |\n> 2. c', '> 1. a\n> 2. |\n> 3. c'], ['- > 1. a\n  >    * |', '- > 1. a\n  > 2. |'], ['1. a\n   > b\n   - |\n   2. c', '1. a\n   > b\n2. |\n   1. c'], ['- a\n  1. |\n  2. c\n  3. d', '- a\n- |\n  1. c\n  2. d'],
+    // … also behind an item that the editor's parser takes for text and code
+    [`- a\n2. ${F}js\n   x\n   ${F}\n   - b\n   - |`, `- a\n2. ${F}js\n   x\n   ${F}\n   - b\n3. |`], [`> - a\n> 2. ${F}js\n>    ${F}\n>    - [ ] |\n> 3. c`, `> - a\n> 2. ${F}js\n>    ${F}\n> 3. |\n> 4. c`],
+    // … where it can be one: not the line under a heading, nor code, HTML, or a text in no list
+    ['1. a\n   -|', '1. a\n   -\n   |'], ['- a\n\n      - |', '- a\n\n      -\n  |'], ['- <div>\n  - |', '- <div>\n  -\n  |'], ['> <div>\n>\n>- [ ] |', '> <div>\n>\n>- [ ]\n> |'], ['a\n- |', 'a\n- \n|'], ['> a\n> - |', '> a\n> -\n> |'], ['1. a\n   > b\n   > - |\n2. c', '1. a\n   > b\n   > -\n   > |\n2. c'],
+    // any other one, as before
+    ['- a\n  1. b|\n  2. c', '- a\n  1. b\n  2. |\n  3. c'], ['- |', '|'], ['1. |', '|'], ['- a\n- b\n- |', '- a\n- b\n|'], ['- a\n\n- |', '- a\n\n|'], ['1. a\n2. b\n3. |\n4. d', '1. a\n2. b\n|\n3. d'], ['- a\n  - |', '- a\n- |'], ['> - |', '> |'],
+  ])('%j', (text, want) => expect(after(text)).toBe(want));
+
+  it('the cursor can stand in front of the spaces, too, but not in front of the marker or the box, nor behind a box with no space; there all is as before, the numbers too', () => {
+    for (const [text, want] of [
+      ['- a\n-|  ', '- a\n|  '], ['- a\n- [ ]| ', '- a\n| '], ['1. a\n-| ', '1. a\n| '], ['1. [ ] a\n2. [ ]| \n3. [ ] c', '1. [ ] a\n| \n2. [ ] c'], ['- a\n  - b\n  -|  ', '- a\n  - b\n- |  '],
+      ['1. a\n   1. b\n   |2. \n   3. c', '1. a\n   1. b\n\n   |2. \n   3. c'], ['- a\n  1. b\n  -|\n  2. c', '- a\n  1. b\n  -\n  |\n  2. c'],
+      ['- a\n  1. b\n  - [ ]|\n  2. c', '- a\n  1. b\n  - [ ]\n  - |\n  2. c'], ['1. a\n   1. b\n   2. [ ]|\n   3. c', '1. a\n   1. b\n   2. [ ]\n   3. |\n   4. c'], ['1. a\n2. |[ ] \n3. c', '1. a\n2.\n3. |[ ] \n4. c'], ['- a\n- [ |] ', '- a\n- [ \n|] '],
+    ]) expect(after(text), text).toBe(want);
+    const view = open('|- a\n- ');   // (nor is there an item to leave where something is selected)
+    view.dispatch({ selection: { anchor: 2, head: 6 } });
+    enter(view);
+    expect(read(view)).toBe('- \n|');
+  });
+
+  it('a number that is a part of the text above is not taken away', () => {
+    for (const [text, want] of [
+      // (right below a text of its own item only a 1 begins a list)
+      ['- born in\n  1999. |', '- born in\n  1999.\n  |'], ['> - a\n>   2) |', '> - a\n>   2)\n>   |'], ['- a\n  11. |', '- a\n  11.\n  |'], ['- a\n  0. |', '- a\n  0.\n  |'], ['- a\n  1. |', '- a\n- |'],
+      // (with no space behind it it can be the end of a sentence)
+      ['- born in\n1999.|', '- born in\n1999.\n  |'], ['- a\n  1.|', '- a\n  1.\n  |'], ['> - a\n>   1)|', '> - a\n>   1)\n>   |'],
+      // (in a numbered list the editor has an item there)
+      ['1. a\n   1. b\n   2.|\n   3. c', '1. a\n   1. b\n2. |\n   1. c'],
+    ]) expect(after(text), text).toBe(want);
+  });
+
+  it('far down in a text, of which a new state has read the beginning only; and where the size gate has removed the language, as before', () => {
+    const far = 'text\n\n'.repeat(700), big = 'x\n'.repeat(LANGUAGE_TIER_MARKDOWN_MAX / 2);
+    for (const [text, want] of [['- a\n  - b\n  - |', '- a\n  - b\n- |'], ['1. a\n   1. b\n   2. |\n   3. c\n2. d', '1. a\n   1. b\n2. |\n   1. c\n3. d']]) expect(after(far + text).slice(far.length)).toBe(want);
+    expect(after(`${big}- a\n- |`).slice(big.length)).toBe('- a\n- \n|');
+  });
+
+  it('in a quote in the middle of which a new state stops reading, at character 3,000', () => {
+    const list = '> 1. a\n> \n>    - b\n> \n>    - c\n>   \n>    - |\n> \n> 2. d\n> \n> 3. e', want = '> 1. a\n> \n>    - b\n> \n>    - c\n>   \n> 2. |\n> \n> 3. d\n> \n> 4. e';
+    for (let n = 2930; n <= 3000; n++) {
+      const far = `${'x'.repeat(n - 2)}\n\n`, { state } = open(far + list), sent: Transaction[] = [];
+      expect(leaveListItem({ state, dispatch: (tr) => sent.push(tr) })).toBe(true);
+      expect(sent[0].newDoc.sliceString(n), String(n)).toBe(want.replace('|', ''));
+    }
+  });
+
+  it('right below a table, which goes on there for the parser of the editor', () => {
+    const view = open('|'), text = '- a\n  | x |\n  | - |\n  1. ';
+    view.dispatch({ changes: { from: 0, insert: text }, selection: { anchor: text.length } });
+    enter(view);
+    expect(view.state.doc.toString()).toBe('- a\n  | x |\n  | - |\n- ');
+  });
+
+  it('typed with Enter and Tab only: one Enter for each level, the last one leaves the list', () => {
+    expect(typed('|', '- a', 'Enter', 'Enter', 'b')).toBe('- a\nb|');
+    expect(typed('|', '- a', 'Enter', 'Tab', 'b', 'Enter', 'Tab', 'c', 'Enter', 'Enter', 'Enter', 'Enter')).toBe('- a\n  - b\n    - c\n|');
+    expect(typed('|', '1. a', 'Enter', 'Tab', 'b', 'Enter', 'Enter', 'c', 'Enter', 'Enter')).toBe('1. a\n   1. b\n2. c\n|');
+    expect(typed('|', '> - [ ] a', 'Enter', 'Enter', 'b')).toBe('> - [ ] a\n> b|');
+  });
+
+  it('one step to undo; the cursor comes into view', () => {
+    for (const text of ['- a\n- |', '1. a\n   1. b\n   2. |\n   3. c\n2. d', '> 1. a\n>    - |\n> 2. c']) {
+      const view = open(text);
+      enter(view);
+      expect(read(view)).not.toBe(text);
+      undo(view);
+      expect(read(view)).toBe(text);
+      const { state } = open(text), seen: Transaction[] = [];
+      leaveListItem({ state, dispatch: (tr) => seen.push(tr) });
+      expect(seen.map((tr) => [tr.scrollIntoView, tr.isUserEvent('input'), tr.startState === state, !!tr.selection])).toEqual([[true, true, true, true]]);
+    }
+  });
+
+  it('typed in the middle of a numbered list in an item: what stands behind it stays a list in the preview', () => {
+    const text = typed('1. a\n   1. b|\n   2. c\n2. d', 'Enter', 'Enter', 'x');
+    expect(text).toBe('1. a\n   1. b\n2. x|\n   1. c\n3. d');
+    expect(lists(text.replace('|', ''))).toBe('[a [b] x [c] d]');
+  });
+
+  it('several cursors do what they did up to 0.3.3: CodeMirror numbers a list anew for each of them', () => {
+    for (const [text, want] of [
+      ['- a\n- |\n\n1. b\n2. |', '- a\n\n- |\n\n1. b\n\n2. |'], ['- a|\n\n1. b\n2. |', '- a\n- |\n\n1. b\n\n2. |'],
+      ['1. a|\n2. |\n3. c\n4. d', '1. a\n2. |\n\n3. |\n4. c\n5. d'], ['1. a\n2. |\n3. |\n4. d', '1. a\n\n2. |\n|\n3. d'],
+      ['- |\n\ntext\n\n- a\n- b\n  |\n  c', '|\n\ntext\n\n- a\n- b\n\n  |\n  c'],
+    ]) expect(after(text), text).toBe(want);
+  });
+
+  it('a line with no marker is no empty item, in the second one of a list either', () => {
+    for (const [text, want] of [['- a\n- b\n  |\n  c', '- a\n- b\n\n  |\n  c'], ['1. a\n2. b\n   |\n   c', '1. a\n2. b\n\n   |\n   c'], ['> - a\n> - b\n>   |\n>   c', '> - a\n> - b\n>\n>   |\n>   c']]) expect(after(text)).toBe(want);
   });
 });
 

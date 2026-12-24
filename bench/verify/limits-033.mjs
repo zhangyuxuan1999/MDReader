@@ -10,8 +10,9 @@
 //   scroll 预览: the keys that scroll, with nothing pressed in the text yet, End to the very end, and Home right after a jump,
 //          and where Tab goes behind such a key; 分栏: ⌘↓ in the editor
 //   tags   a tag that is written out in a text takes no text with it, in the preview and in an exported file; the outline has
-//          the headings as they are drawn, and links to them work; code typed in an item or a quote stays in there; Tab and
-//          ⇧Tab number the items anew
+//          the headings as they are drawn, and links to them work
+//   code   code typed in an item or a quote stays in there
+//   lists  Tab and ⇧Tab move an item by one level and number the items anew; Enter leaves an empty one
 //   node bench/verify/limits-033.mjs [part …]      its own Vite on 5428
 //   MDR_BASE=http://localhost:5421 node …          a page that is already served
 // About a minute.
@@ -128,6 +129,28 @@ const wheelDown = async (p, x, n = 20) => {
   for (let i = 0; i < n; i++) { await p.mouse.wheel(0, 500); await p.waitForTimeout(16); }
   if (n > 10) await p.still();
 };
+
+/** For the parts that type in lists: what stands below the text, real keys, an input method, and what comes of them. */
+const F = '```', rest = '\n## Settings\n\n| a | b |\n|---|---|\n| 1 | 2 |\n';
+async function typing(b) {
+  const q = await open(b, 'split', rest), ime = await q.context().newCDPSession(q);
+  const start = async (text) => { await q.evaluate((t) => window.__mdr.loadText(t, 'n.md'), text); await q.still(); await q.click('.cm-line >> nth=0'); };
+  const keys = async (...list) => {
+    for (const k of list) {
+      if (/^((Shift\+)?(Enter|Tab|Backspace|Home|End|ArrowUp|ArrowDown|ArrowRight)|(Shift\+)?(Meta|Control)\+[xz])$/.test(k)) await q.keyboard.press(k); else await q.keyboard.type(k);
+      await q.waitForTimeout(30);
+    }
+  };
+  /** What stands above `rest`, the code blocks that are in an innermost item, and what the preview made of `rest`. */
+  const seen = async () => {
+    await q.still();
+    return q.evaluate((r) => {
+      const all = (s) => [...document.querySelectorAll(`.mdr-preview__body ${s}`)], text = window.__mdr.app.getText();
+      return { source: text.endsWith(r) ? text.slice(0, -r.length) : text, code: all('li:not(:has(li)) pre code').map((e) => e.textContent.trimEnd()), blocks: all('pre').length, heads: all(':is(h1, h2)').map((e) => e.textContent), tables: all('table').length };
+    }, rest);
+  };
+  return { q, ime, start, keys, seen };
+}
 
 const parts = {
   // One list of 30 short items and 30 long ones: the height model spreads its height evenly over the lines, so by the
@@ -722,7 +745,7 @@ const parts = {
     check('[tags]    … in an exported file too', !dead.length, dead);
     await saved.close();
     // A heading that stands right below something, and lines of dashes that make none.
-    const F = '```', wait = 'text\n\n'.repeat(40);
+    const wait = 'text\n\n'.repeat(40);
     await p.evaluate((t) => window.__mdr.loadText(t, 'g.md'), `\nMy project\n==========\n\n[c](#below-a-comment) [i](#behind-an-item) [y](#under-the-yaml)\n\n${wait}<!-- toc -->\n## Below a comment\n\n${wait}1. ${F}bash\n   npm i\n   ${F}\n\n## Behind an item\n\n${wait}Settings:\n${F}yaml\n---\na: 1\n---\n${F}\n\nUnder the yaml\n---\n\n${wait}`);
     await p.still();
     await p.evaluate(() => window.__mdr.app.preview.mountAll());
@@ -752,24 +775,13 @@ const parts = {
     const low = (await placeOf(p)).down;
     await p.locator('.mdr-preview__body a', { hasText: 'c again' }).click();
     await p.still();
+    check('[tags] a link to a place that the document names itself, <a name="…"> or id="…", goes there, and #top to the top', went.every((y) => y !== null && y > -5 && y < 120) && low > 1000 && (await placeOf(p)).down === 0, { went, low, top: (await placeOf(p)).down });
+    await p.context().close();
+  },
+
+  async code(b) {
+    const { q, ime, start, keys, seen } = await typing(b);
     // Code typed right behind the marker of an item: Enter goes to the item's text, so the code stays in it, and its end too.
-    const rest = '\n## Settings\n\n| a | b |\n|---|---|\n| 1 | 2 |\n';
-    const q = await open(b, 'split', rest);
-    const start = async (text) => { await q.evaluate((t) => window.__mdr.loadText(t, 'n.md'), text); await q.still(); await q.click('.cm-line >> nth=0'); };
-    const keys = async (...list) => {
-      for (const k of list) {
-        if (/^((Shift\+)?(Enter|Tab|Backspace|Home|ArrowUp|ArrowDown|ArrowRight)|Meta\+z|Control\+z)$/.test(k)) await q.keyboard.press(k); else await q.keyboard.type(k);
-        await q.waitForTimeout(30);
-      }
-    };
-    /** What stands above `rest`, the code blocks that are in an innermost item, and what the preview made of `rest`. */
-    const seen = async () => {
-      await q.still();
-      return q.evaluate((r) => {
-        const all = (s) => [...document.querySelectorAll(`.mdr-preview__body ${s}`)], text = window.__mdr.app.getText();
-        return { source: text.endsWith(r) ? text.slice(0, -r.length) : text, code: all('li:not(:has(li)) pre code').map((e) => e.textContent.trimEnd()), blocks: all('pre').length, heads: all(':is(h1, h2)').map((e) => e.textContent), tables: all('table').length };
-      }, rest);
-    };
     const whole = (s, code) => s.code.join('|') === code && s.blocks === 1 && s.heads.join() === 'Settings' && s.tables === 1;
     const wrong = [];
     for (const [first, column, fence, lang = 'bash'] of [
@@ -783,27 +795,26 @@ const parts = {
       const s = await seen(), [head, ...lines] = s.source.split('\n').slice(first.length > 1 ? 1 : 0);
       if (!whole(s, '# b\nnpm i') || !head.endsWith(`${fence}${lang}`) || JSON.stringify(lines) !== JSON.stringify(['# b', 'npm i', fence].map((l) => ' '.repeat(column) + l))) wrong.push([first.join(' '), s]);
     }
-    check('[tags] a code block typed right behind the marker of an item, or of an item in an item: Enter goes to the text of the item, so the code and its end stay in it, and what follows stays what it is', !wrong.length, wrong);
+    check('[code] a code block typed right behind the marker of an item, or of an item in an item: Enter goes to the text of the item, so the code and its end stay in it, and what follows stays what it is', !wrong.length, wrong);
     await start(rest);
     await keys(`- ${F}bash`, 'Enter');
     const once = (await seen()).source;
     await keys('a', 'Enter', `${MOD}+z`, `${MOD}+z`, `${MOD}+z`);
     const undone = (await seen()).source;
-    check('[tags]    … each Enter is one step to undo', once === `- ${F}bash\n  ` && undone === `- ${F}bash`, [once, undone]);
+    check('[code]    … each Enter is one step to undo', once === `- ${F}bash\n  ` && undone === `- ${F}bash`, [once, undone]);
     await start(rest);
     await keys(`- ${F}bash`, 'Enter');
-    const ime = await q.context().newCDPSession(q);
     await ime.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
     for (const type of ['rawKeyDown', 'keyUp']) await ime.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 229 });
     const composing = (await seen()).source;
     await ime.send('Input.insertText', { text: '你' });
     await keys('Enter');
     const composed = (await seen()).source;
-    check('[tags]    … an Enter that an input method takes adds no line, the next one does', composing === `- ${F}bash\n  ni` && composed === `- ${F}bash\n  你\n  `, [composing, composed]);
+    check('[code]    … an Enter that an input method takes adds no line, the next one does', composing === `- ${F}bash\n  ni` && composed === `- ${F}bash\n  你\n  `, [composing, composed]);
     await start(rest);
     await keys('- a', 'Enter', 'b', 'Enter', 'Enter', '1. c', 'Enter', 'd', 'Enter', 'Enter', '- [ ] e', 'Enter', 'f', 'Enter', 'Enter', '> g', 'Enter', 'h', 'Enter', 'Enter', 'Enter', F, 'Enter', '  i', 'Enter', 'j');
     const others = (await seen()).source;
-    check('[tags]    … lists, tasks, quotes and code in no list go on as before', others === `- a\n- b\n1. c\n2. d\n- [ ] e\n- [ ] f\n> g\n> h\n\n${F}\n  i\n  j`, others);
+    check('[code]    … lists, tasks, quotes and code in no list go on as before', others === `- a\n- b\n1. c\n2. d\n- [ ] e\n- [ ] f\n> g\n> h\n\n${F}\n  i\n  j`, others);
 
     // The same for a fence on a line of its own in an item, in languages that count their indent from column 0, and in a quote.
     const left = [];
@@ -819,7 +830,7 @@ const parts = {
       const code = await q.evaluate(() => [...document.querySelectorAll('.mdr-preview__body :is(li, blockquote) pre code')].map((e) => e.textContent.trimEnd()));
       if (code.join('|') !== 'a = 1\n\nb = 2' || s.blocks !== 1 || s.heads.join() !== 'Settings' || s.tables !== 1 || JSON.stringify(lines.map((l) => l.trimEnd())) !== JSON.stringify(['a = 1', '', 'b = 2', fence].map((l) => (begin + l).trimEnd()))) left.push([first.join(' ') + lang, s]);
     }
-    check('[tags] code whose fence stands on a line of its own in an item, and code in a quote: every line that Enter begins stays in there, an empty one too', !left.length, left);
+    check('[code] code whose fence stands on a line of its own in an item, and code in a quote: every line that Enter begins stays in there, an empty one too', !left.length, left);
     await start(rest);
     await keys(`> ${F}bash`, 'Enter');
     await ime.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
@@ -830,8 +841,24 @@ const parts = {
     quoted.push((await seen()).source);
     await keys(`${MOD}+z`);
     quoted.push((await seen()).source);
-    check('[tags]    … with an input method, and in one step to undo', JSON.stringify(quoted) === JSON.stringify([`> ${F}bash\n> ni`, `> ${F}bash\n> 你\n> `, `> ${F}bash\n> 你`]), quoted);
+    check('[code]    … with an input method, and in one step to undo', JSON.stringify(quoted) === JSON.stringify([`> ${F}bash\n> ni`, `> ${F}bash\n> 你\n> `, `> ${F}bash\n> 你`]), quoted);
 
+    // A text in which it stands only as far in as the outer item (up to 0.3.3 Enter indented it so): that ends the inner item, but
+    // not the list.
+    const short = [];
+    for (const how of ['opened', 'pasted']) {
+      const text = `- a\n  - ${F}bash\n  # b\n  npm i\n  ${F}`;
+      await start(how === 'opened' ? text + rest : rest);
+      if (how === 'pasted') await q.evaluate((t) => { const d = new DataTransfer(); d.setData('text/plain', t); document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, text);
+      const s = await seen();
+      if (s.source !== text || s.heads.join() !== 'b,Settings' || s.blocks !== 2 || s.tables !== 1) short.push([how, s]);
+    }
+    check('[code]    … code that stands less far in, opened or pasted: the heading and the table below it stay what they are', !short.length, short);
+    await q.context().close();
+  },
+
+  async lists(b) {
+    const { q, ime, start, keys, seen } = await typing(b);
     // Tab and Shift-Tab on numbered items. A list can begin right below a text only with 1; with another number it is a part of that text.
     /** The numbered items as the preview counts them: "1 a, 1.1 b". */
     const numbered = async () => {
@@ -845,7 +872,7 @@ const parts = {
     await start(rest);
     await keys('1. a', 'Enter', 'Tab', 'b', 'Enter', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Shift+Tab', 'e', 'Enter', 'Shift+Tab', 'f', 'Enter', 'g');
     const outline = [(await seen()).source, await numbered()];
-    check('[tags] a numbered list typed with Tab and ⇧Tab: each list in it begins with 1 and goes on counting, in the text as in the preview', outline[0] === '1. a\n   1. b\n   2. c\n      1. d\n   3. e\n2. f\n3. g' && outline[1] === '1 a, 1.1 b, 1.2 c, 1.2.1 d, 1.3 e, 2 f, 3 g', outline);
+    check('[lists] a numbered list typed with Tab and ⇧Tab: each list in it begins with 1 and goes on counting, in the text as in the preview', outline[0] === '1. a\n   1. b\n   2. c\n      1. d\n   3. e\n2. f\n3. g' && outline[1] === '1 a, 1.1 b, 1.2 c, 1.2.1 d, 1.3 e, 2 f, 3 g', outline);
     const ten = '8. a\n9. b\n10. c\n    - x\n11. d', moved = [];
     await start(ten + rest);
     for (const list of [['ArrowDown', 'Tab'], [`${MOD}+z`], ['Shift+ArrowDown', 'Shift+ArrowDown', 'Tab'], ['Shift+Tab'], [`${MOD}+z`]]) {
@@ -862,26 +889,109 @@ const parts = {
     }
     const flat = ['1. a\n2. b\n3. c\n4. d', '1 a, 2 b, 3 c, 4 d'], front = ['8. a\n   1. xb\n9. c\n   - x\n10. d', '8 a, 8.1 xb, 9 c, 10 d'];
     const one = ['8. a\n   1. b\n9. c\n   - x\n10. d', '8 a, 8.1 b, 9 c, 10 d'], two = ['8. a\n   1. b\n   2. c\n      - x\n9. d', '8 a, 8.1 b, 8.2 c, 9 d'], none = [ten, '8 a, 9 b, 10 c, 11 d'];
-    check('[tags]    … those behind it are numbered anew, what is in them moves with a number that gets shorter or longer, several go together, and each key is one step to undo', JSON.stringify(moved) === JSON.stringify([one, none, two, none, two, flat, front]), moved);
-    await start(rest);
-    await keys('- a', 'Enter', 'Tab', 'b', 'Enter', 'Shift+Tab', 'c', 'Enter', 'Enter', '- [ ] d', 'Enter', 'Tab', 'e');
-    const bullets = (await seen()).source;
-    check('[tags]    … bullets and tasks go in and out as before', bullets === '- a\n  - b\n- c\n- [ ] d\n  - [ ] e', bullets);
+    check('[lists]    … those behind it are numbered anew, what is in them moves with a number that gets shorter or longer, several go together, and each key is one step to undo', JSON.stringify(moved) === JSON.stringify([one, none, two, none, two, flat, front]), moved);
 
-    // A text in which it stands only as far in as the outer item (up to 0.3.3 Enter indented it so): that ends the inner item, but
-    // not the list.
-    const short = [];
-    for (const how of ['opened', 'pasted']) {
-      const text = `- a\n  - ${F}bash\n  # b\n  npm i\n  ${F}`;
-      await start(how === 'opened' ? text + rest : rest);
-      if (how === 'pasted') await q.evaluate((t) => { const d = new DataTransfer(); d.setData('text/plain', t); document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, text);
-      const s = await seen();
-      if (s.source !== text || s.heads.join() !== 'b,Settings' || s.blocks !== 2 || s.tables !== 1) short.push([how, s]);
+    // On bullets and tasks. (Up to 0.3.3 the third level stood too far in, and the fourth was a part of its text.)
+    /** Every item as the preview shows it, with its level, and the paragraphs that are in none: "1 a, 2 b, – c". */
+    const levels = async () => {
+      await q.still();
+      return q.evaluate(() => [...document.querySelectorAll('.mdr-preview__body :is(li, p:not(li p))')].map((e) => {
+        let n = 0;
+        for (let li = e.closest('li'); li; li = li.parentElement.closest('li')) n++;
+        return `${n || '–'} ${e.innerText.trim().split('\n')[0]}`;
+      }).join(', '));
+    };
+    const deep = [];
+    for (const [mark, quote = ''] of [['- '], ['* '], ['- [ ] '], ['- ', '> ']]) {
+      await start(rest);
+      await keys(`${quote}${mark}a`, 'Enter', 'Tab', 'b', 'Enter', 'Tab', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Tab', 'e', 'Enter', 'Shift+Tab', 'f', 'Enter', 'Shift+Tab', 'Shift+Tab', 'g', 'Enter', 'Shift+Tab', 'h');
+      const source = ['a', '  b', '    c', '      d', '        e', '      f', '  g', 'h'].map((l) => quote + l.replace(/(?=\w)/, mark)).join('\n');
+      const got = [(await seen()).source, await levels()];
+      if (got[0] !== source || got[1] !== '1 a, 2 b, 3 c, 4 d, 5 e, 4 f, 2 g, 1 h') deep.push(got);
     }
-    check('[tags]    … code that stands less far in, opened or pasted: the heading and the table below it stay what they are', !short.length, short);
+    check('[lists] bullets and tasks typed with Tab and ⇧Tab, in a quote too: each key is one level, the fourth and the fifth too, in the text as in the preview', !deep.length, deep);
+    const kinds = [];
+    for (const [text, ...list] of [
+      ['', '1. a', 'Enter', 'Backspace', '- ', 'Tab', 'b', 'Enter', 'c', 'Enter', 'Tab', 'd', 'Enter', 'Enter', 'Enter', 'e'],   // (below a number, moved in before it has a text)
+      ['- a\n- b\n- c\n  - d\n- e', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown', 'Tab'],
+      ['- a\n- b\n- c\n  - d\n- e', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown', 'Tab', 'Shift+Tab', `${MOD}+z`],
+      ['- a\n- b\n- c\n  - d\n- e', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown', 'Tab', 'Shift+Tab', `${MOD}+z`, `${MOD}+z`],
+    ]) {
+      await start(text + rest);
+      await keys(...list);
+      kinds.push([(await seen()).source, await levels()]);
+    }
+    const inside = ['- a\n  - b\n  - c\n    - d\n- e', '1 a, 2 b, 2 c, 3 d, 1 e'];
+    check('[lists]    … a bullet goes to the text of a numbered item, several go together, and each key is one step to undo', JSON.stringify(kinds) === JSON.stringify([['1. a\n   - b\n   - c\n     - d\n2. e', '1 a, 2 b, 2 c, 3 d, 1 e'], inside, inside, ['- a\n- b\n- c\n  - d\n- e', '1 a, 1 b, 1 c, 2 d, 1 e']]), kinds);
+    // Between numbered items: `2. c` right below `- b` is an item in the preview, not a part of that text.
+    const between = '1. a\n   - b\n2. c\n   - d\n3. e\n   - f', there = [];
+    await start(between + rest);
+    await keys('ArrowDown');
+    for (const key of ['Shift+Tab', 'Tab']) {
+      await keys(key);
+      there.push((await seen()).source, await levels());
+    }
+    check('[lists]    … a bullet goes out between numbered items and in again, and what these hold stays where it is', JSON.stringify(there) === JSON.stringify(['1. a\n- b\n2. c\n   - d\n3. e\n   - f', '1 a, 1 b, 1 c, 2 d, 1 e, 2 f', between, '1 a, 2 b, 1 c, 2 d, 1 e, 2 f']), there);
+    await start(rest);
+    await keys('- a', 'Enter', 'Tab');
+    const written = [];
+    for (const [letters, word, taken, ...then] of [['bi', '比', 'Enter', 'Enter', 'Tab'], ['ci', '词', 'Tab', 'Enter', 'Tab'], ['di', '第', 'Enter', 'Shift+Tab', 'Enter', 'Enter']]) {
+      await ime.send('Input.imeSetComposition', { text: letters, selectionStart: 2, selectionEnd: 2 });
+      for (const type of ['rawKeyDown', 'keyUp']) await ime.send('Input.dispatchKeyEvent', { type, key: taken, code: taken, windowsVirtualKeyCode: 229 });
+      written.push((await seen()).source.split('\n').pop());
+      await ime.send('Input.insertText', { text: word });
+      await keys(...then);
+    }
+    written.push((await seen()).source);
+    check('[lists]    … with an input method: a Tab or an Enter that it takes moves nothing, the next one does', JSON.stringify(written) === JSON.stringify(['  - bi', '    - ci', '      - di', '- a\n  - 比\n    - 词\n    - 第\n  - ']), written);
+    // Enter on an empty item. (Up to 0.3.3 it put an empty line above the second one of a list first.)
+    const ends = [];
+    for (const [mark, quote = ''] of [['- '], ['1. '], ['- [ ] '], ['- ', '> ']]) {
+      await start(rest);
+      await keys(`${quote}${mark}a`, 'Enter', 'Enter');
+      const got = [(await seen()).source];
+      await keys(`${MOD}+z`);
+      got.push((await seen()).source);
+      await keys('Enter', 'Enter', 'b');
+      got.push((await seen()).source, await levels());
+      if (JSON.stringify(got) !== JSON.stringify([`${quote}${mark}a\n${quote}`, `${quote}${mark}a\n${quote}${mark.replace('1', '2')}`, `${quote}${mark}a\n${quote.trim()}\n${quote}b`, '1 a, – b'])) ends.push(got);
+    }
+    await start(rest);
+    await keys('- a', 'Enter', 'Tab', 'b', 'Enter', 'Tab', 'c', 'Enter', 'Enter', 'd', 'Enter', 'Enter', 'e', 'Enter', 'Enter', 'Enter', 'f');
+    ends.push((await seen()).source, await levels());
+    await start(rest);
+    await keys('1. [ ] a', 'Enter', '[ ] ', 'Enter', 'Enter', 'b');
+    ends.push((await seen()).source);
+    await start(rest);
+    await keys('Todo:', 'Enter', '1. [ ] ', 'Enter', 'b');
+    ends.push((await seen()).source);
+    await start('- a\n\t- b\n\t\t- c' + rest);
+    await keys('ArrowDown', 'ArrowDown', 'End', 'Enter', 'Enter', 'd', 'Enter', 'Enter', 'e');
+    ends.push((await seen()).source, await levels());
+    check('[lists] Enter on an empty item leaves its list at once, the second one of a bulleted, numbered or task list and in a quote too; in an item it goes on in the outer list, by one level with tabs too', JSON.stringify(ends) === JSON.stringify(['- a\n  - b\n    - c\n  - d\n- e\n\nf', '1 a, 2 b, 3 c, 2 d, 1 e, – f', '1. [ ] a\n\nb', 'Todo:\nb', '- a\n\t- b\n\t\t- c\n\t- d\n- e', '1 a, 2 b, 3 c, 2 d, 1 e']), ends);
+    // In the middle of a numbered list in an item: what is behind it is in the next item then, right below a text, so it begins with 1.
+    const middle = [];
+    await start('1. a\n   1. b\n   2. c\n2. d' + rest);
+    await keys('ArrowDown', 'End', 'Enter', 'Enter', 'x');
+    middle.push((await seen()).source, await levels());
+    await start(rest);
+    await keys('1. a', 'Enter', 'Backspace', '- ', 'Tab', 'Enter', 'b');   // (right below a text)
+    middle.push((await seen()).source, await levels());
+    check('[lists]    … in the middle of a numbered list too, and right below a text of another kind of item', JSON.stringify(middle) === JSON.stringify(['1. a\n   1. b\n2. x\n   1. c\n3. d', '1 a, 2 b, 1 x, 2 c, 1 d', '1. a\n2. b', '1 a, 1 b']), middle);
+    // What only looks like an empty item, or like an item at all; and an Enter that does not leave one.
+    const wide = String.fromCharCode(0x3000).repeat(2), kept = [];
+    for (const [text, ...list] of [
+      ['', '- born in', 'Enter', 'Backspace', '1999.', 'Enter', 'x'],
+      ['', '- born in', 'Enter', 'Backspace', '  1999. ', 'Enter', 'x'],
+      ['1. a\n   1. b\n   2. c\n   3. d\n2. e', 'ArrowDown', 'End', 'Enter', `Shift+${MOD}+x`, 'Enter'],   // (the box of the command stands behind the cursor)
+      [`1. a\n${wide}- x\n2. b\n3. c`, 'ArrowDown', 'ArrowDown', 'Tab'],
+    ]) {
+      await start(text + rest);
+      await keys(...list);
+      kept.push((await seen()).source);
+    }
+    check('[lists]    … but a number that ends a sentence stays, and so do the numbers behind an item that is not left; a line of a text that begins with full-width spaces is no item', JSON.stringify(kept) === JSON.stringify(['- born in\n1999.\n  x', '- born in\n  1999.\n  x', '1. a\n   1. b\n   2.\n   3. [ ] \n   4. c\n   5. d\n2. e', `1. a\n${wide}- x\n   1. b\n2. c`]), kept);
     await q.context().close();
-    check('[tags] a link to a place that the document names itself, <a name="…"> or id="…", goes there, and #top to the top', went.every((y) => y !== null && y > -5 && y < 120) && low > 1000 && (await placeOf(p)).down === 0, { went, low, top: (await placeOf(p)).down });
-    await p.context().close();
   },
 
   async menu(b) {

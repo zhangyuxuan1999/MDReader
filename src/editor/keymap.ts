@@ -8,7 +8,7 @@ import { ensureSyntaxTree, language, syntaxTree } from '@codemirror/language';
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import type { CommandRegistry } from '../shared/types';
 import { markerDeleteStart, quotedText } from './commands';
-import { dedentListItem, indentListItem } from './listMove';
+import { dedentListItem, indentListItem, leaveListItem } from './listMove';
 
 export { dedentListItem, indentListItem };
 
@@ -151,6 +151,8 @@ export const newlineInItemCode: StateCommand = ({ state, dispatch }) => {
 };
 
 export const structuralKeymap: readonly KeyBinding[] = [
+  // (First: where the editor's own parser takes a text for code, an empty item is one still.)
+  { key: 'Enter', run: leaveListItem },
   { key: 'Enter', run: newlineInItemCode },
   { key: 'Enter', run: insertNewlineContinueMarkup },
   { key: 'Backspace', run: deleteListMarkerBackward },
