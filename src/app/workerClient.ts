@@ -5,7 +5,7 @@
 // the window is full, but schedules one retry for the moment it drains — never a permanent give-up).
 // A restart replays init, setDoc
 // (from onRestart), the accumulated setOptions and the draft enable state so the new worker behaves
-// exactly like the one it replaces.
+// exactly like the one it replaces. A worker whose own file does not arrive is not a crash: `notLoaded`.
 import {
   DEFAULT_RENDER_OPTIONS,
   type CreateWorkerClient,
@@ -17,6 +17,8 @@ import {
 } from '../shared/types';
 import { isFromWorker } from '../shared/protocol';
 import { T } from '../shared/i18n';
+import workerUrl from '../worker/render.worker.ts?worker&url';
+import { loadGuard, NOT_LOADED } from './loadGuard';
 
 export const VIEWPORT_THROTTLE_MS = 100;
 export const SILENCE_MS = 10_000;
@@ -28,8 +30,32 @@ export const RESTART_WINDOW_MS = 60_000;
  *  that is merely quiet — an unknown id, a viewport with nothing left to do — is never restarted. */
 export const PING_AFTER_MS = 8_000;
 export const PING_WAIT_MS = SILENCE_MS - PING_AFTER_MS;
+/** Pauses before the worker's file is asked for again when it did not arrive; after these, once every RESTART_WINDOW_MS. */
+export const LOAD_WAITS: readonly number[] = [0, 1000, 2000, 4000, 8000, 15_000];
+/** When it is said that the preview did not load. By the clock, a little after the last of these tries has begun: on a line that hangs
+ *  one try takes up to two minutes. */
+export const SAY_AFTER_MS = 35_000;
 
 interface PendingExport { resolve(html: string): void; reject(err: Error): void }
+
+/** What the site answers for `url` just now; null: nothing. It answers for a file it does not have with its page (`html`). */
+async function answer(url: string, cache: RequestCache): Promise<{ html: boolean; text: string } | null> {
+  try {
+    const r = await fetch(url, { cache, signal: AbortSignal.timeout?.(RESTART_WINDOW_MS) });
+    const text = await r.text();
+    return r.ok ? { html: (r.headers.get('content-type') ?? '').includes('html'), text } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Does the site have another version of the page by now, one that starts with another script than this one? */
+async function outdated(): Promise<boolean> {
+  // (the app's own script, by its address: an extension may have put a module of its own before it)
+  const src = document.querySelector('script[type="module"][src^="./assets/"]')?.getAttribute('src');
+  const page = src ? await answer(location.href, 'no-store') : null;
+  return !!page?.html && page.text.includes('type="module"') && !page.text.includes(src!);
+}
 
 const raf: (fn: () => void) => number =
   typeof requestAnimationFrame === 'function' ? (fn) => requestAnimationFrame(fn) : (fn) => setTimeout(fn, 16) as unknown as number;
@@ -42,6 +68,10 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
   let coolingDown = false;
   let retryTimer = 0;
   const restartTimes: number[] = [];
+  /** Has the running worker said anything? One that has not, and fails without a message, never loaded. */
+  let answered = false;
+  let loadTries = 0;
+  let told = false;
 
   let silenceTimer = 0;
   let vpPending: { firstLine: Line; lastLine: Line } | null = null;
@@ -76,7 +106,9 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
   };
   const armSilence = (): void => {
     clearSilence();
-    silenceTimer = window.setTimeout(() => restart('no structure within 10 s'), SILENCE_MS);
+    if (!worker) return; // none to wait for: the next one is given the document anyway
+    // (one that has never said a word is still on its way, on a slow line: `notLoaded` waits longer for its file)
+    silenceTimer = window.setTimeout(() => { if (answered) restart('no structure within 10 s'); else notLoaded(); }, SILENCE_MS);
   };
 
   // ---- request watchdog: a reader who only scrolls never sends setDoc/edit, so the structure-silence
@@ -103,7 +135,7 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
     watchTimer = window.setTimeout(afterPing, PING_WAIT_MS);
   };
   const armWatch = (): void => {
-    if (waitingSince !== 0 || watchTimer) return;
+    if (!worker || waitingSince !== 0 || watchTimer) return;
     waitingSince = Date.now();
     watchTimer = window.setTimeout(onWatchDue, PING_AFTER_MS);
   };
@@ -113,6 +145,9 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
     if (!isFromWorker(m)) return;
     // Any message proves the worker is alive — including `ready` from the watchdog's own ping.
     clearWatch();
+    answered = true;
+    loadTries = 0;
+    told = false;
     dispatch(m);
   };
 
@@ -179,14 +214,67 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
   };
 
   const spawn = (): void => {
-    const w = new Worker(new URL('../worker/render.worker.ts', import.meta.url), { type: 'module' });
+    const w = new Worker(new URL(workerUrl, import.meta.url), { type: 'module' });
+    answered = false;
     w.onmessage = onMessage;
     w.onerror = (ev) => {
       ev.preventDefault?.();
-      restart(ev.message || 'worker error');
+      if (answered || ev.message) restart(ev.message || 'worker error');
+      else notLoaded();
     };
     worker = w;
     post({ type: 'init', options });
+  };
+
+  /** Starts a worker in the place of the one before: with its options, the current document, the window and the drafts. */
+  const takeOver = (): void => {
+    spawn();
+    if (optionOverrides) post({ type: 'setOptions', options: optionOverrides });
+    const d = h.onRestart();
+    api.setDoc(d.docId, d.version, d.text);
+    // Replay the window unthrottled, before anything else: setDoc reset the new worker's to {1,1}, and
+    // the preview has no reason to repeat a window it already sent. `vpSentAt` moves with it so the next
+    // genuine window change is throttled against this post rather than against the dead worker's.
+    if (lastViewport) {
+      post({ type: 'viewport', firstLine: lastViewport.firstLine, lastLine: lastViewport.lastLine });
+      vpSentAt = Date.now();
+    }
+    if (draftEnabled) post({ type: 'draft', action: 'enable' });
+  };
+
+  /** The worker's own file did not arrive: a new version of the site is just being put out (public/load-guard.js looks after the
+   *  files of index.html), or the network dropped it. Ask for it past the browser's cache, which may hold a wrong answer under
+   *  its name, and start again. Not a crash: it neither counts against MAX_RESTARTS nor says 渲染器已重启. */
+  const notLoaded = (): void => {
+    if (disposed) return;
+    const n = loadTries++;
+    console.warn(`[workerClient] the render worker did not load (${n + 1})`);
+    kill();
+    rejectExports('renderer unavailable');
+    if (n === 0) window.setTimeout(() => { if (loadTries && !disposed) tellNotLoaded(); }, SAY_AFTER_MS);
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = window.setTimeout(() => { retryTimer = 0; void loadAgain(); }, LOAD_WAITS[n] ?? RESTART_WINDOW_MS);
+  };
+  const loadAgain = async (): Promise<void> => {
+    const there = await answer(new URL(workerUrl, import.meta.url).href, 'reload').then((r) => r !== null && !r.html);
+    const old = !there && await outdated();
+    if (disposed || worker) return;
+    if (there) { takeOver(); return; }
+    // An outdated page never gets its file again. Loading the new one costs nothing as long as nothing was typed or opened.
+    const guard = loadGuard();
+    const untouched = (): boolean => guard?.untouched?.() ?? true;
+    const stay = (): void => {
+      if (disposed) return;
+      if (old) tellNotLoaded();
+      notLoaded();
+    };
+    const wait = old && untouched() ? guard?.nextTry() ?? -1 : -1;
+    if (!guard || wait < 0) { stay(); return; }
+    retryTimer = window.setTimeout(() => { retryTimer = 0; if (untouched()) guard.reload(stay); else stay(); }, wait);
+  };
+  const tellNotLoaded = (): void => {
+    if (!told) h.onError(NOT_LOADED, true);
+    told = true;
   };
 
   const restart = (reason: string): void => {
@@ -217,18 +305,7 @@ export const createWorkerClient: CreateWorkerClient = (h, options = DEFAULT_REND
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = 0;
     restartTimes.push(now);
-    spawn();
-    if (optionOverrides) post({ type: 'setOptions', options: optionOverrides });
-    const d = h.onRestart();
-    api.setDoc(d.docId, d.version, d.text);
-    // Replay the window unthrottled, before anything else: setDoc reset the new worker's to {1,1}, and
-    // the preview has no reason to repeat a window it already sent. `vpSentAt` moves with it so the next
-    // genuine window change is throttled against this post rather than against the dead worker's.
-    if (lastViewport) {
-      post({ type: 'viewport', firstLine: lastViewport.firstLine, lastLine: lastViewport.lastLine });
-      vpSentAt = Date.now();
-    }
-    if (draftEnabled) post({ type: 'draft', action: 'enable' });
+    takeOver();
     h.onError(T.rendererRestarted, false);
   };
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createWorkerClient, MAX_RESTARTS, PING_AFTER_MS, PING_WAIT_MS, RESTART_WINDOW_MS, SILENCE_MS, VIEWPORT_THROTTLE_MS } from '../src/app/workerClient';
+import { createWorkerClient, LOAD_WAITS, MAX_RESTARTS, PING_AFTER_MS, PING_WAIT_MS, RESTART_WINDOW_MS, SAY_AFTER_MS, SILENCE_MS, VIEWPORT_THROTTLE_MS } from '../src/app/workerClient';
+import { type LoadGuard, NOT_LOADED } from '../src/app/loadGuard';
 import type { FromWorker, ToWorker, WorkerClientHandlers } from '../src/shared/types';
 import { T } from '../src/shared/i18n';
 
@@ -25,6 +26,10 @@ class FakeWorker {
   }
   crash(): void {
     this.onerror?.({ message: 'crash', preventDefault() {} } as unknown as ErrorEvent);
+  }
+  /** The script did not load: a plain event, without a message. */
+  missing(): void {
+    this.onerror?.(new Event('error') as ErrorEvent);
   }
 }
 
@@ -419,5 +424,347 @@ describe('createWorkerClient', () => {
     current().crash();
     expect(FakeWorker.instances).toHaveLength(MAX_RESTARTS + 2);
     client.dispose();
+  });
+});
+
+// CONTRACT §12.15. In a real browser: bench/verify/deploy-gap.mjs.
+describe('a worker whose own file does not arrive', () => {
+  const PAGE = '<!doctype html><script type="module" crossorigin src="./assets/index-NOW.js"></script>';
+  /** What the site answers: `file`: the worker's file is there; `page`: the text of the page. */
+  let site: { file: boolean; page: string; down: boolean };
+  let asked: Array<[string, unknown]>;
+  /** public/load-guard.js: the pauses it still allows, and its part in loading the page anew. */
+  let waits: number[];
+  let reload: ReturnType<typeof vi.fn<(stay: () => void) => void>>;
+  let guard: LoadGuard;
+  let script: HTMLScriptElement;
+
+  beforeEach(() => {
+    FakeWorker.instances = [];
+    waits = [0, 1000];
+    reload = vi.fn();
+    guard = { nextTry: () => waits.shift() ?? -1, reload, untouched: () => false };
+    vi.stubGlobal('mdrGuard', guard);
+    site = { file: false, page: PAGE, down: false };
+    asked = [];
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('location', { href: 'https://site.test/' });
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      asked.push([url, init.cache]);
+      if (site.down) throw new TypeError('offline');
+      const js = url.includes('render.worker') && site.file;
+      return { ok: true, headers: new Headers({ 'content-type': js ? 'text/javascript' : 'text/html; charset=utf-8' }), text: async () => (js ? 'self' : site.page) };
+    });
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    script = document.createElement('script');
+    script.type = 'module';
+    script.setAttribute('src', './assets/index-NOW.js');
+    document.head.append(script);
+  });
+  afterEach(() => {
+    script.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('asks for the file past the browser\'s cache and starts again with everything the first one was told, without a word', async () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    client.setOptions({ math: false });
+    client.setDoc('d', 5, 'hello');
+    client.viewport(3, 9);
+    client.draft('enable');
+    site.file = true;
+    current().missing();
+    expect(current().terminated).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toEqual([[expect.stringContaining('render.worker'), 'reload']]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(types(current())).toEqual(['init', 'setOptions', 'setDoc', 'viewport', 'draft']);
+    current().emit({ type: 'ready' });
+    expect(h.errors).toEqual([]);
+    // It was no crash: the limit of restarts is untouched.
+    for (let i = 0; i < MAX_RESTARTS; i++) current().crash();
+    expect(FakeWorker.instances).toHaveLength(2 + MAX_RESTARTS);
+    expect(h.errors.every(([m]) => m === T.rendererRestarted)).toBe(true);
+    client.dispose();
+  });
+
+  it('tries again after growing pauses, then once a minute, and says so once', async () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    const files = (): number => asked.filter(([u]) => u.includes('render.worker')).length;
+    current().missing();
+    for (const [i, wait] of LOAD_WAITS.entries()) {
+      if (wait) await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(files()).toBe(i);
+      await vi.advanceTimersByTimeAsync(wait ? 1 : 0);
+      expect(files()).toBe(i + 1);
+      // Whatever the app does meanwhile starts no worker and no watchdog.
+      client.edit(6 + i, [{ from: 0, to: 0, insert: 'x' }]);
+      client.viewport(1, 9);
+      client.need([1]);
+    }
+    expect(h.errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(SAY_AFTER_MS - LOAD_WAITS.reduce((a, b) => a + b));
+    expect(h.errors).toEqual([[NOT_LOADED, true]]);
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS * 3);
+    expect(files()).toBe(LOAD_WAITS.length + 3);
+    expect(FakeWorker.instances).toHaveLength(1);
+    expect(h.errors).toHaveLength(1);
+    expect(reload).not.toHaveBeenCalled();
+    // There at last.
+    site.file = true;
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(types(current())).toEqual(['init', 'setDoc', 'viewport']);
+    client.dispose();
+  });
+
+  it('says so just as soon on a line that hangs, where one try takes two minutes; not after the end', async () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    for (const end of [false, true]) {
+      const h = handlers();
+      const client = createWorkerClient(h);
+      current().missing();
+      await vi.advanceTimersByTimeAsync(SAY_AFTER_MS - 1);
+      expect(h.errors).toEqual([]);
+      if (end) client.dispose();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.errors).toEqual(end ? [] : [[NOT_LOADED, true]]);
+      client.dispose();
+    }
+  });
+
+  it('nor when there is a preview by then', async () => {
+    site.file = true;
+    const h = handlers();
+    const client = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    current().emit(structure(5));
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    expect(h.errors).toEqual([]);
+    client.dispose();
+  });
+
+  it('says it again when the preview is lost again later', async () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(SAY_AFTER_MS);
+    site.file = true;
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    current().emit({ type: 'ready' });                         // there at last
+    site.file = false;
+    current().crash();
+    current().missing();
+    await vi.advanceTimersByTimeAsync(SAY_AFTER_MS);
+    expect(h.errors).toEqual([[NOT_LOADED, true], [T.rendererRestarted, false], [NOT_LOADED, true]]);
+    client.dispose();
+  });
+
+  it('refuses an export that waits for it', async () => {
+    const client = createWorkerClient(handlers());
+    const refused = expect(client.exportHtml()).rejects.toThrow('renderer unavailable');
+    current().missing();
+    await refused;
+    client.dispose();
+  });
+
+  it('one that has answered did load: whatever ends it is a crash, and counted', () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    for (let i = 0; i <= MAX_RESTARTS; i++) {
+      current().emit({ type: 'ready' });
+      current().missing();
+    }
+    expect(h.errors.at(-1)).toEqual([T.rendererFailed, true]);
+    expect(FakeWorker.instances).toHaveLength(MAX_RESTARTS + 1);
+    client.dispose();
+  });
+
+  it('there by the answer, but the worker fails all the same: the pauses go on', async () => {
+    const client = createWorkerClient(handlers());
+    site.file = true;
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWorker.instances).toHaveLength(2);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[1] - 1);
+    expect(FakeWorker.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWorker.instances).toHaveLength(3);
+    // One that has answered begins a new count.
+    current().emit({ type: 'ready' });
+    current().crash();
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWorker.instances).toHaveLength(5);
+    client.dispose();
+  });
+
+  it('an outdated page in which nothing was begun is loaded anew, also when the app does not run yet', async () => {
+    for (const untouched of [() => true, undefined]) {
+      guard.untouched = untouched;
+      asked = [];
+      reload.mockClear();
+      waits = [0];
+      const h = handlers();
+      const client = createWorkerClient(h);
+      site.page = PAGE.replace('NOW', 'NEW');
+      current().missing();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asked.at(-1)).toEqual(['https://site.test/', 'no-store']);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(h.errors).toEqual([]);
+      client.dispose();
+    }
+  });
+
+  it('when it stays after all it says so, and goes on asking', async () => {
+    guard.untouched = () => true;
+    const h = handlers();
+    const client = createWorkerClient(h);
+    site.page = PAGE.replace('NOW', 'NEW');
+    current().missing();
+    await vi.advanceTimersByTimeAsync(1);
+    reload.mock.calls[0][0]();                                 // stopped, or something was begun meanwhile
+    expect(h.errors).toEqual([[NOT_LOADED, true]]);
+    site.file = true;
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[1]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    client.dispose();
+    reload.mock.calls[0][0]();
+    expect(h.errors).toHaveLength(1);
+  });
+
+  it('but not without end: when it has been often enough it stays, and says so', async () => {
+    guard.untouched = () => true;
+    const h = handlers();
+    site.page = PAGE.replace('NOW', 'NEW');
+    waits = [];
+    const client = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    expect(reload).not.toHaveBeenCalled();
+    expect(h.errors).toEqual([[NOT_LOADED, true]]);
+    client.dispose();
+    vi.stubGlobal('mdrGuard', undefined);                      // the desktop app never loads its page anew
+    const files = asked.length;
+    const desktop = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    expect(asked.length).toBeGreaterThan(files);
+    expect(reload).not.toHaveBeenCalled();
+    desktop.dispose();
+  });
+
+  it('nor when something was typed or opened by the end of the pause', async () => {
+    let untouched = true;
+    guard.untouched = () => untouched;
+    const h = handlers();
+    site.page = PAGE.replace('NOW', 'NEW');
+    waits = [4000];
+    const client = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(h.errors).toEqual([]);
+    untouched = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(h.errors).toEqual([[NOT_LOADED, true]]);
+    client.dispose();
+  });
+
+  it('an outdated page in which something was typed or opened stays, and says so at once', async () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    site.page = PAGE.replace('NOW', 'NEW');
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).not.toHaveBeenCalled();
+    expect(h.errors).toEqual([[NOT_LOADED, true]]);
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS * 3);
+    expect(h.errors).toHaveLength(1);
+    expect(reload).not.toHaveBeenCalled();
+    client.dispose();
+  });
+
+  it('a page is not outdated because the network is down, or because something else answers for it', async () => {
+    guard.untouched = () => true;
+    const h = handlers();
+    const client = createWorkerClient(h);
+    site.down = true;
+    current().missing();
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[0] + LOAD_WAITS[1]);
+    site.down = false;
+    site.page = '<!doctype html><title>Sign in to the hotel network</title>';
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[2] + LOAD_WAITS[3]);
+    expect(reload).not.toHaveBeenCalled();
+    site.file = true;
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[4]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    client.dispose();
+  });
+
+  it('nor because an extension has put a module script of its own before the app\'s', async () => {
+    guard.untouched = () => true;
+    const other = document.createElement('script');
+    other.type = 'module';
+    other.setAttribute('src', 'chrome-extension://abc/page.js');
+    document.documentElement.prepend(other);
+    const h = handlers();
+    const client = createWorkerClient(h);
+    current().missing();
+    await vi.advanceTimersByTimeAsync(LOAD_WAITS[1]);
+    expect(asked.filter(([u]) => u === 'https://site.test/')).toHaveLength(2);
+    expect(reload).not.toHaveBeenCalled();
+    expect(h.errors).toEqual([]);
+    client.dispose();
+    other.remove();
+  });
+
+  it('asks in a browser without AbortSignal.timeout as well', async () => {
+    vi.stubGlobal('AbortSignal', {});
+    site.file = true;
+    const client = createWorkerClient(handlers());
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWorker.instances).toHaveLength(2);
+    client.dispose();
+  });
+
+  it('10 s without a word from a worker that has never said one: its file is still on its way, which is no crash', async () => {
+    const h = handlers();
+    const client = createWorkerClient(h);
+    client.setDoc('d', 5, 'hello');
+    site.file = true;
+    await vi.advanceTimersByTimeAsync(SILENCE_MS + 1);
+    expect(asked).toEqual([[expect.stringContaining('render.worker'), 'reload']]);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(h.errors).toEqual([]);
+    client.dispose();
+  });
+
+  it('dispose ends it', async () => {
+    const client = createWorkerClient(handlers());
+    current().missing();
+    client.dispose();
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS * 3);
+    expect(FakeWorker.instances).toHaveLength(1);
+    expect(asked).toEqual([]);
+    // Also while the file is being asked for.
+    let arrives = (_: unknown): void => {};
+    vi.stubGlobal('fetch', () => new Promise((done) => { arrives = done; }));
+    const other = createWorkerClient(handlers());
+    current().missing();
+    await vi.advanceTimersByTimeAsync(0);
+    other.dispose();
+    arrives({ ok: true, headers: new Headers({ 'content-type': 'text/javascript' }), text: async () => 'self' });
+    await vi.advanceTimersByTimeAsync(RESTART_WINDOW_MS);
+    expect(FakeWorker.instances).toHaveLength(2);
   });
 });

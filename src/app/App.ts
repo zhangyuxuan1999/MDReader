@@ -55,6 +55,7 @@ import { createStatusBar, disposeStatusBar, setStatusPreviewEditing } from './st
 import { installScrollKeys } from './scrollKeys';
 import { installShortcuts } from './shortcuts';
 import { createWorkerClient } from './workerClient';
+import { loadGuard, NOT_LOADED } from './loadGuard';
 import { createToasts } from './toast';
 import { wireFocusLine } from './focusLine';
 import { createChangeShower, type Change, type SourcePlace } from './showChange';
@@ -829,8 +830,21 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     if (!typoBurst && !syncResume) sync.setEnabled(syncOn());   // (a size change in progress turns it on at its end)
   };
 
+  /** The word that the preview did not load stays until there is one: takes it away. */
+  let hideNotLoaded: (() => void) | null = null;
+  /** Another renderer has taken over, and has not answered yet. */
+  let renewed = false;
   worker = createWorkerClient({
     onStructure(m) {
+      hideNotLoaded?.();
+      hideNotLoaded = null;
+      if (renewed) {
+        renewed = false;
+        // It counts its blocks from 1 again: those of a document loaded meanwhile would pass for the ones still shown.
+        if (shownVersion < loadedVersion) preview.applyStructure({ ...m, blocks: new Int32Array(0), changed: new Int32Array(0) });
+        // What was typed while there was none is in no draft, and the new one writes only after the next change.
+        if (editor.version !== draftBase) w.draft('flush');
+      }
       preview.applyStructure(m);
       shownVersion = m.version;
       showOpened(m.version);
@@ -869,9 +883,15 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
       scheduleStatus();
     },
     onError(message, fatal) {
-      toast({ text: message, kind: fatal ? 'error' : 'info' });
+      if (fatal) progress.reset(false);   // (nothing is being rendered any more)
+      const lasting = message === NOT_LOADED;
+      const hide = toasts.show({ text: message, kind: fatal ? 'error' : 'info', timeoutMs: lasting ? 0 : undefined });
+      if (lasting) hideNotLoaded = hide;
     },
-    onRestart: () => ({ docId: file.docId, version: editor.version, text: editor.getText() }),
+    onRestart: () => {
+      renewed = true;
+      return { docId: file.docId, version: editor.version, text: editor.getText() };
+    },
   });
   const w: WorkerClientApi = worker;
 
@@ -1606,11 +1626,17 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     return f.handle ? files.openHandle(f.handle, docId) : f;
   };
 
+  /** 打开… commands that have not come to an end: their panel is up, or the file is on its way in. */
+  let opening = 0;
   /** 打开…: the question first (in the guard), then the panel OUTSIDE the guard — an open panel can stay
    *  up indefinitely and must not hold back a document the OS sends meanwhile — then the load, guarded
    *  again. That last step asks once more only if the document changed while the panel was up: the
    *  user's 丢弃 was about the document they saw. */
   const openViaPicker = async (): Promise<void> => {
+    opening++;
+    await pickAndOpen().finally(() => { opening--; });
+  };
+  const pickAndOpen = async (): Promise<void> => {
     const asked = await docGuard.run(async () => ((await confirmDiscard(gestureBound())) ? { doc: file, version: editor.version } : null));
     if (!asked) return;
     const writesAtPanel = writes;
@@ -2351,6 +2377,12 @@ export async function createApp(root: HTMLElement): Promise<AppHandle> {
     };
   }
   if (perfMode) perf = createPerfOverlay({ parent: els.overlay, bus, preview, workerIdle: () => workerIdle });
+
+  // CONTRACT §12.15: may the page be loaded anew by itself? Only as the empty document it began with (version 1, no file), and not
+  // under a dialog or while a file is being chosen, opened or saved. Told before anything is waited for: the editor takes keys now.
+  const guard = loadGuard();
+  if (guard) guard.untouched = () => editor.version <= 1 && editor.view.state.doc.length === 0 && file.source === 'new'
+    && !opening && !docGuard.busy() && !pendingSaves.size && !overlayUp();
 
   // ---- initial document
   const docParam = params.get('doc');

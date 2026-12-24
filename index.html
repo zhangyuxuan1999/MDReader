@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>MDReader</title>
+    <!-- Hears when one of the page's own files does not arrive, and loads the page anew. First, so that it
+         misses nothing. -->
+    <script src="/load-guard.js"></script>
     <!-- Pre-paint theme (no light/dark flash). An external classic script, not an inline one, so the
          desktop shell's `script-src 'self' app:` CSP needs no 'unsafe-inline'. -->
     <script src="/theme-boot.js"></script>

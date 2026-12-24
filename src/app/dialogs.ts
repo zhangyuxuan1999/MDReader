@@ -247,6 +247,8 @@ export interface DocumentGuardOptions {
 export interface DocumentGuard {
   readonly gate: QuestionGate;
   run<T>(op: () => Promise<T>): Promise<T>;
+  /** True while an operation runs or waits for its turn. */
+  busy(): boolean;
   confirmDiscard(): Promise<boolean>;
   discardDecided(): boolean;
 }
@@ -255,14 +257,17 @@ export function createDocumentGuard(o: DocumentGuardOptions): DocumentGuard {
   const gate = o.gate ?? createQuestionGate();
   let tail: Promise<unknown> = Promise.resolve();
   let decided = false;
+  let pending = 0;
   return {
     gate,
     run<T>(op: () => Promise<T>): Promise<T> {
+      pending++;
       const go = async (): Promise<T> => {
         try {
           return await op();
         } finally {
           decided = false;
+          pending--;
         }
       };
       const p = tail.then(go, go);
@@ -272,6 +277,7 @@ export function createDocumentGuard(o: DocumentGuardOptions): DocumentGuard {
       );
       return p;
     },
+    busy: () => pending > 0,
     confirmDiscard: () =>
       gate.ask(async () => {
         if (!o.isDirty()) return true;

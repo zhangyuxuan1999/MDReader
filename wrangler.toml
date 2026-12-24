@@ -11,5 +11,6 @@ workers_dev = true
 
 [assets]
 directory = "./dist"
-# 单页应用：未知路径回退到 index.html
+# 单页应用：未知路径回退到 index.html。找不到的文件也是这样回答的（状态 200），所以「让浏览器存一年」只能给真实存在的文件：
+# dist/_headers 由构建生成，一个文件一条规则（scripts/site-headers.ts，CONTRACT §12.15）。
 not_found_handling = "single-page-application"
