@@ -1,7 +1,7 @@
 // src/editor/commands.ts — markdown editing commands (toggle-wrap, headings, tasks, links, find,
 // goto-line) and their registration as scope:'editor' commands. Pure state transforms live in small
 // exported functions so they are unit-testable without a registry.
-import { EditorSelection, type ChangeSpec, type EditorState, type Line as CmLine, type StateCommand } from '@codemirror/state';
+import { countColumn, EditorSelection, type ChangeSpec, type EditorState, type Line as CmLine, type StateCommand } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { isolateHistory } from '@codemirror/commands';
 import { gotoLine, openSearchPanel } from '@codemirror/search';
@@ -40,10 +40,30 @@ export function quotePrefixLength(text: string): number {
   return (QUOTE_ONLY_RE.exec(text) as RegExpExecArray)[0].length;
 }
 
+/**
+ * Where the text of a line begins behind the signs of the `quotes` quotes that it is in: the offset, and the column as
+ * Markdown counts it (a tab goes to the next multiple of 4). A sign takes one space with it, or one column of a tab. Null
+ * when the line does not repeat the signs. On a line in which one of the quotes begins, `markers` may stand between them.
+ */
+export function quotedText(text: string, quotes: number, markers = false): { at: number; column: number } | null {
+  let at = 0;
+  for (let n = 0; n < quotes; n++) {
+    const sign = text.indexOf('>', at);
+    if (sign < 0 || (!markers && /[^ \t]/.test(text.slice(at, sign)))) return null;
+    at = sign + (text[sign + 1] === ' ' ? 2 : 1);
+  }
+  return { at, column: countColumn(text, 4, at) + (quotes > 0 && text[at - 1] === '>' && text[at] === '\t' ? 1 : 0) };
+}
+
 /** Width of the list marker (quote prefix + indent + marker + spacing) on a line, or null when it is not a list item. */
 export function listMarkerWidth(text: string): number | null {
   const m = LIST_MARK_RE.exec(text);
   return m ? m[0].length : null;
+}
+
+/** Does a line begin an item or a task (in a quote or not) that has no text yet? (Beside a marker Markdown knows spaces and tabs only.) */
+export function isEmptyItem(text: string): boolean {
+  return /^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?(?:[ \t]\s*)?$/.test(text.slice(quotePrefixLength(text)));
 }
 
 /**

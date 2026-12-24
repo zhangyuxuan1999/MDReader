@@ -1,13 +1,18 @@
 // src/editor/keymap.ts — CodeMirror key bindings. Shortcuts for our commands are derived from the
 // registry (single source of truth: SPEC §8 table via commands.ts); structural bindings (Enter,
 // Backspace, Tab) are fixed.
-import type { ChangeSpec, EditorState, StateCommand } from '@codemirror/state';
+import { countColumn, EditorSelection, EditorState, Text, type Extension, type StateCommand } from '@codemirror/state';
 import type { KeyBinding } from '@codemirror/view';
-import { indentLess, indentMore } from '@codemirror/commands';
-import { syntaxTree } from '@codemirror/language';
+import { insertNewlineAndIndent } from '@codemirror/commands';
+import { ensureSyntaxTree, language, syntaxTree } from '@codemirror/language';
 import { deleteMarkupBackward, insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import type { CommandRegistry } from '../shared/types';
-import { forEachSelectedLine, listMarkerWidth, markerDeleteStart, quotePrefixLength } from './commands';
+import { markerDeleteStart, quotedText } from './commands';
+import { dedentListItem, indentListItem, leaveListItem } from './listMove';
+
+export { dedentListItem, indentListItem };
+
+type Tree = ReturnType<typeof syntaxTree>;   // (so no @lezer/common import is needed)
 
 /** One binding per scope:'editor' command that has a shortcut; running goes through the registry. The key is the
  *  command's whether or not it may run now: a refused one (enabled() false — in 预览, CONTRACT §12.11, where a browser
@@ -32,46 +37,6 @@ export function keymapSignature(registry: CommandRegistry): string {
     .join(',');
 }
 
-function inListItem(state: EditorState): boolean {
-  // (typed via the tree itself so no @lezer/common import is needed)
-  let n: ReturnType<typeof syntaxTree>['topNode'] | null = syntaxTree(state).resolveInner(state.selection.main.head, -1);
-  while (n) {
-    if (n.name === 'ListItem') return true;
-    n = n.parent;
-  }
-  return false;
-}
-
-/** Indents selected list items by their own marker width (nests under the previous sibling). */
-export const indentListItem: StateCommand = (target) => {
-  if (!inListItem(target.state)) return indentMore(target);
-  const changes: ChangeSpec[] = [];
-  forEachSelectedLine(target.state, (line) => {
-    // Inside a blockquote the indentation goes after the "> " prefix, never before it.
-    const q = quotePrefixLength(line.text);
-    const w = (listMarkerWidth(line.text) ?? q + 2) - q;
-    changes.push({ from: line.from + q, insert: ' '.repeat(w) });
-  });
-  target.dispatch(target.state.update({ changes, userEvent: 'input.indent' }));
-  return true;
-};
-
-/** Removes up to one marker width of leading spaces from selected list items. */
-export const dedentListItem: StateCommand = (target) => {
-  if (!inListItem(target.state)) return indentLess(target);
-  const changes: ChangeSpec[] = [];
-  forEachSelectedLine(target.state, (line) => {
-    const q = quotePrefixLength(line.text);
-    const rest = line.text.slice(q);
-    const lead = (/^ */.exec(rest) as RegExpExecArray)[0].length;
-    const w = Math.min(lead, listMarkerWidth(rest.trimStart()) ?? 2);
-    if (w > 0) changes.push({ from: line.from + q, to: line.from + q + w, insert: '' });
-  });
-  if (changes.length === 0) return false;
-  target.dispatch(target.state.update({ changes, userEvent: 'delete.dedent' }));
-  return true;
-};
-
 /**
  * Backspace directly after a list/task marker removes the marker together with its indentation
  * ("- 乙" → "乙", "- [ ] " → ""), instead of upstream deleteMarkupBackward's invisible blank
@@ -88,7 +53,107 @@ export const deleteListMarkerBackward: StateCommand = ({ state, dispatch }) => {
   return true;
 };
 
+/** An opening code fence right behind the marker of a list item, or of an item in an item ("- ```bash", "1. - ~~~"): what
+ *  stands before it, and the fence. */
+const ITEM_FENCE_RE = /^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})+)(?:`{3,}(?=[^`]*$)|~{3,})/;
+
+/** A block of code with fences that is in an item of a list or in a quote: where it is, and in how many quotes. */
+interface NestedCode { from: number; to: number; quotes: number }
+
+/** The one that `pos` is in, behind its opening fence. */
+function nestedCode(state: EditorState, tree: Tree, pos: number): NestedCode | null {
+  // Where there is no tree (the size gate has removed the language, or the parser has not come as far yet) the line of the
+  // cursor alone has to do.
+  if (tree.length < pos) {
+    const line = state.doc.lineAt(pos), m = ITEM_FENCE_RE.exec(line.text);
+    return m && pos >= line.from + m[0].length ? { from: line.from + m[1].length, to: line.to, quotes: 0 } : null;
+  }
+  let code: Tree['topNode'] | null = null, quotes = 0;
+  for (let n: Tree['topNode'] | null = tree.resolveInner(pos, -1); n; n = n.parent) {
+    // The outermost block of code: a list or a quote in it is a sample of Markdown.
+    if (n.name === 'FencedCode') { code = n; quotes = 0; }
+    else if (n.name === 'Blockquote') quotes++;
+  }
+  return code && code.parent?.name !== 'Document' && pos >= (code.firstChild?.to ?? 0) ? { from: code.from, to: code.to, quotes } : null;
+}
+
+/** What Enter does with one selection: what it replaces, and the lines that it puts there. */
+interface NewLine { from: number; to: number; lines: readonly string[] }
+
+/** CodeMirror's own Enter. */
+function newLine(state: EditorState, from: number, to: number): NewLine {
+  let out: NewLine = { from, to, lines: ['', ''] };
+  insertNewlineAndIndent({
+    state: state.update({ selection: { anchor: from, head: to } }).state,
+    dispatch: (tr) => tr.changes.iterChanges((a, b, _a, _b, text) => { out = { from: a, to: b, lines: text.toJSON() }; }),
+  });
+  return out;
+}
+
+/**
+ * Enter in such a block: CodeMirror's own in the code by itself, taken out of its item and its quote, where the language
+ * counts its indent from (some, like Swift and Ruby, always count from column 0, and none knows of a `>`). Back in the
+ * document each new line begins like the line of the fence, up to the column of the fence: with the signs of the quotes, and
+ * spaces for the rest.
+ */
+function newLineIn(state: EditorState, code: NestedCode): (from: number, to: number) => NewLine {
+  const { doc } = state, first = doc.lineAt(code.from), last = doc.lineAt(code.to).number;
+  let before = '';
+  for (const c of first.text.slice(0, code.from - first.from)) before += c === '\t' ? ' '.repeat(4 - (before.length % 4)) : c;
+  const inset = before.length - (quotedText(first.text, code.quotes, true)?.column ?? 0);   // (of the fence, in the quote)
+  const begin = before.replace(/>(?=[^ >]|$)/g, '> ').replace(/[^>]/g, ' ');   // (a sign takes the space behind it with it)
+
+  /** What is not the code's: all in front of it, and what each of its lines begins with. */
+  const around = [{ from: 0, to: code.from }], texts = [first.text.slice(code.from - first.from)];
+  for (let n = first.number + 1; n <= last; n++) {
+    const { from, text } = doc.line(n), { at, column } = quotedText(text, code.quotes) ?? { at: 0, column: 0 };
+    let to = at;
+    while (/[ \t]/.test(text.charAt(to)) && countColumn(text, 4, to + 1) - column <= inset) to++;
+    around.push({ from, to: from + to });
+    texts.push(text.slice(to));
+  }
+  const out = state.changes(around), back = out.invertedDesc;
+  const alone = (lang: Extension): EditorState => EditorState.create({ doc: Text.of(texts), extensions: [lang, EditorState.tabSize.of(state.tabSize)] });
+  let own = alone(state.facet(language) ?? []);
+  // Too much code for that: the indent of the line above is repeated. (From half a tree the language would answer for some line far above.)
+  if (!ensureSyntaxTree(own, own.doc.length, 50)) own = alone([]);
+
+  return (from, to) => {
+    const done = newLine(own, out.mapPos(from), out.mapPos(Math.min(to, code.to)));
+    const line = doc.lineAt(from), end = doc.lineAt(to), ownLine = own.doc.lineAt(done.from);
+    let start = back.mapPos(done.from, 1);
+    // A line that stays empty keeps the signs of the quotes only; the cursor may stand among them.
+    if (done.from === ownLine.from) start = Math.max(line.from + line.text.slice(0, start - line.from).lastIndexOf('>') + 1, /\S/.test(ownLine.text) ? from : 0);
+    // (A selection can end behind the code: the signs of the quotes are not doubled there, either.)
+    const rest = to > code.to ? Math.max(to, end.from + (quotedText(end.text, code.quotes)?.at ?? 0)) : back.mapPos(done.to, 1);
+    return { from: start, to: rest, lines: done.lines.map((text, i) => (i ? begin + text : '')) };
+  };
+}
+
+/**
+ * Enter in code that is in an item of a list or in a quote (CONTRACT §12.14 (p)): the new line stays in there, and never
+ * stands left of the fence, else the code ends at it. insertNewlineContinueMarkup does nothing in code, and
+ * insertNewlineAndIndent knows neither a marker nor the sign of a quote: it repeats the indent of the line, or asks the
+ * language of the code.
+ */
+export const newlineInItemCode: StateCommand = ({ state, dispatch }) => {
+  const { ranges } = state.selection;
+  const tree = ensureSyntaxTree(state, ranges[ranges.length - 1].from, 50) ?? syntaxTree(state);
+  if (!ranges.some((r) => nestedCode(state, tree, r.from))) return false;
+  const blocks = new Map<number, ReturnType<typeof newLineIn>>();
+  dispatch(state.update(state.changeByRange(({ from, to }) => {
+    const code = nestedCode(state, tree, from);
+    if (code && !blocks.has(code.from)) blocks.set(code.from, newLineIn(state, code));
+    const done = code ? blocks.get(code.from)!(from, to) : newLine(state, from, to);
+    return { changes: { from: done.from, to: done.to, insert: Text.of(done.lines) }, range: EditorSelection.cursor(done.from + 1 + done.lines[1].length) };
+  }), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+};
+
 export const structuralKeymap: readonly KeyBinding[] = [
+  // (First: where the editor's own parser takes a text for code, an empty item is one still.)
+  { key: 'Enter', run: leaveListItem },
+  { key: 'Enter', run: newlineInItemCode },
   { key: 'Enter', run: insertNewlineContinueMarkup },
   { key: 'Backspace', run: deleteListMarkerBackward },
   { key: 'Tab', run: indentListItem, shift: dedentListItem, preventDefault: true },
