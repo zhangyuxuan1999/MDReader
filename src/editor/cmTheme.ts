@@ -5,6 +5,16 @@ import { EditorView } from '@codemirror/view';
 import { HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import type { Extension } from '@codemirror/state';
+import { CODE_COLOURS } from './codeColours';
+
+/** Inline code, and the code of a fence without a language or with a name that is new to the editor (codeColours.ts). */
+const code = {
+  fontFamily: 'var(--mdr-content-font-mono)',
+  fontSize: '0.92em',
+  color: 'var(--mdr-code-fg)',
+  backgroundColor: 'var(--mdr-code-bg)',
+  borderRadius: '3px',
+};
 
 const spec = {
   '&': { backgroundColor: 'var(--mdr-bg)', color: 'var(--mdr-fg)' },
@@ -47,6 +57,14 @@ const spec = {
     border: '1px solid var(--mdr-border)',
     boxShadow: 'var(--mdr-shadow)',
   },
+  // Code in a fence with a language (codeColours.ts), in the preview's colours (styles/hljs.css).
+  ...Object.fromEntries(CODE_COLOURS.map((c) => [`.cm-hl-${c}`, { color: `var(--hl-${c})` }])),
+  '.cm-hl-comment': { color: 'var(--hl-comment)', fontStyle: 'italic' },
+  '.cm-hl-plain': { color: 'var(--mdr-code-fg)' },
+  '.cm-hl-code': code,
+  // They are the innermost spans, so the found text and a bracket without its partner need their colours (above) again.
+  '.cm-searchMatch-selected [class*="cm-hl-"]': { color: 'var(--mdr-accent-fg)', backgroundColor: 'transparent' },
+  '.cm-nonmatchingBracket [class*="cm-hl-"]': { color: 'var(--mdr-danger)' },
 };
 
 const light = EditorView.theme(spec, { dark: false });
@@ -57,7 +75,7 @@ export function cmTheme(isDark: boolean): Extension {
   return isDark ? dark : light;
 }
 
-/** Markdown-specific highlighting layered above defaultHighlightStyle (which stays as fallback). */
+/** The look of the Markdown itself; the code of a fence with a language gets its colours from codeColours.ts. */
 export const mdHighlightStyle = HighlightStyle.define([
   { tag: t.heading1, fontWeight: '700', fontSize: '1.5em' },
   { tag: t.heading2, fontWeight: '700', fontSize: '1.3em' },
@@ -68,14 +86,7 @@ export const mdHighlightStyle = HighlightStyle.define([
   { tag: t.strikethrough, textDecoration: 'line-through' },
   { tag: t.link, color: 'var(--mdr-link)', textDecoration: 'underline' },
   { tag: t.url, color: 'var(--mdr-link)' },
-  {
-    tag: t.monospace,
-    fontFamily: 'var(--mdr-content-font-mono)',
-    fontSize: '0.92em',
-    color: 'var(--mdr-code-fg)',
-    backgroundColor: 'var(--mdr-code-bg)',
-    borderRadius: '3px',
-  },
+  { tag: t.monospace, ...code },
   { tag: t.quote, color: 'var(--mdr-fg-muted)' },
   { tag: t.contentSeparator, color: 'var(--mdr-fg-muted)' },
   { tag: t.labelName, color: 'var(--mdr-fg-muted)' },
