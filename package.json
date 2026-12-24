@@ -1,7 +1,7 @@
 {
   "name": "mdreader",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "高性能的本地 Markdown 浏览/编辑器（Web + macOS 桌面版）",
   "author": {
     "name": "zyx"
