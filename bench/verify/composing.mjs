@@ -88,7 +88,7 @@ const engines = {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       await run('defaults', ['delete', 'mdr-composing']).catch(() => {});   // what the system keeps for a program of this name
-      fs.rmSync(path.join(os.homedir(), 'Library/WebKit/mdr-composing'), { recursive: true, force: true });
+      for (const left of ['WebKit/mdr-composing', 'Preferences/mdr-composing.plist']) fs.rmSync(path.join(os.homedir(), 'Library', left), { recursive: true, force: true });
     }
   },
   async Chromium() {
