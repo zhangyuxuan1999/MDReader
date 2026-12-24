@@ -8,6 +8,7 @@ import { languages } from '@codemirror/language-data';
 import { Prec, type EditorState, type Extension, type Range } from '@codemirror/state';
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from '@codemirror/view';
 import { highlightTree, tagHighlighter, tags as t, type Highlighter, type Tag } from '@lezer/highlight';
+import { held } from './selectionMatches';
 
 /** The --hl-* tokens; cmTheme.ts has the class cm-hl-<name> for each. */
 export const CODE_COLOURS = [
@@ -291,18 +292,20 @@ function colour({ state, visibleRanges }: EditorView, tree: Tree): DecorationSet
  *  (#main in CSS is a labelName). */
 const colours = Prec.highest(ViewPlugin.fromClass(class {
   decorations: DecorationSet;
+  late = false;
   constructor(view: EditorView) {
     this.decorations = colour(view, syntaxTree(view.state));
   }
   update({ view, state, startState, changes, docChanged, viewportChanged }: ViewUpdate) {
     const tree = syntaxTree(state);
-    if (docChanged && !syntaxTreeAvailable(state, view.viewport.to)) {
-      // The parser is not through with the visible text yet. Until it is, the colours move along with the text: the tree can
-      // be as long as the document and have next to nothing of a large fence.
+    if (held(view) || ((docChanged || this.late) && !syntaxTreeAvailable(state, view.viewport.to))) {
+      // An input method is at work, or the parser is not through with the visible text yet. Until then the colours move along
+      // with the text: the tree can be as long as the document and have next to nothing of a large fence.
       this.decorations = this.decorations.map(changes);
-    } else if (tree !== syntaxTree(startState) || viewportChanged) {
+    } else if (this.late || tree !== syntaxTree(startState) || viewportChanged) {
       this.decorations = colour(view, tree);
     }
+    this.late = held(view);
   }
 }, { decorations: (v) => v.decorations }));
 

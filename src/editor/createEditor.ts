@@ -7,7 +7,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { closeBrackets } from '@codemirror/autocomplete';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+import { search, searchKeymap } from '@codemirror/search';
 import type { CreateEditor, EditorApi, Line, SourceEdit, TextChange } from '../shared/types';
 import { flattenChanges } from './changes';
 import { cmTheme, mdHighlightStyle } from './cmTheme';
@@ -16,6 +16,7 @@ import { registerEditorCommands, taskToggleChange } from './commands';
 import { commandKeymap, keymapSignature, structuralKeymap } from './keymap';
 import { peerLineExtension, setPeerLine as dispatchPeerLine } from './peerLine';
 import { zhCN } from './phrases';
+import { selectionMatches } from './selectionMatches';
 import '../styles/editor.css';
 
 type ChangesHandler = (version: number, changes: TextChange[]) => void;
@@ -288,7 +289,7 @@ export const createEditor: CreateEditor = ({ parent, bus, registry, theme }) => 
     syntaxHighlighting(mdHighlightStyle),
     codeColours,
     search({ top: true }),
-    highlightSelectionMatches(),
+    selectionMatches,
     EditorState.tabSize.of(2),
     EditorState.phrases.of(zhCN),
     keymap.of([...structuralKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),

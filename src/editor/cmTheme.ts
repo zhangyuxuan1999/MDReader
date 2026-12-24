@@ -42,6 +42,7 @@ const spec = {
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
     { backgroundColor: 'var(--mdr-selection)' },
   '.cm-selectionMatch': { backgroundColor: 'var(--mdr-selection)' },
+  '.cm-searchMatch .cm-selectionMatch': { backgroundColor: 'transparent' },
   '.cm-searchMatch': { backgroundColor: 'var(--mdr-selection)', outline: '1px solid var(--mdr-accent)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--mdr-accent)', color: 'var(--mdr-accent-fg)' },
   '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
